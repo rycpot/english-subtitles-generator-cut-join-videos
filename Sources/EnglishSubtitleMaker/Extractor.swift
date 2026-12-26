@@ -5,8 +5,8 @@ import SwiftUI
 
 /// Who translates the extracted subtitles.
 enum TranslationEngine: String, CaseIterable, Identifiable {
-    case google = "Google Translate"
     case groq = "Groq AI"
+    case google = "Google Translate"
     var id: String { rawValue }
 }
 
@@ -26,8 +26,8 @@ final class ExtractorModel: ToolModel {
     /// The chosen track (a stream index).
     @Published var track: Int?
     @Published var extracted: Extracted?
-    @Published var engine = TranslationEngine(rawValue: UserDefaults.standard.string(forKey: "translationEngine") ?? "") ?? .google {
-        didSet { UserDefaults.standard.set(engine.rawValue, forKey: "translationEngine") }
+    @Published var engine = TranslationEngine(rawValue: UserDefaults.standard.string(forKey: "subtitleTranslator") ?? "") ?? .groq {
+        didSet { UserDefaults.standard.set(engine.rawValue, forKey: "subtitleTranslator") }
     }
 
     init() {
@@ -117,7 +117,12 @@ final class ExtractorModel: ToolModel {
                     cues = try await translator.translateWithGroq(extracted.cues, language: language, apiKey: apiKey)
                 }
             } else {
-                cues = try await translator.translateWithGroq(extracted.cues, language: language, apiKey: apiKey ?? "")
+                do {
+                    cues = try await translator.translateWithGroq(extracted.cues, language: language, apiKey: apiKey ?? "")
+                } catch let error as SubtitleError where error.code == .rateLimitExhausted {
+                    tools.log(.info, "Finished lines are kept, so you can translate again later. For a quick result now, choose Google Translate.")
+                    throw error
+                }
             }
             do {
                 try SRTFile.text(from: cues).write(to: out, atomically: true, encoding: .utf8)
@@ -188,12 +193,14 @@ struct SubtitleTranslator {
         let done = (try? JSONDecoder().decode([Int: String].self, from: Data(contentsOf: saved))) ?? [:]
         if !done.isEmpty { log(.info, "Resuming: \(done.count) of \(lines.count) lines already translated.") }
         let requests = SubtitleTranslation.batches(lines.filter { done[$0.id] == nil }).count
-        log(.info, "Sending \(lines.count - done.count) lines to Groq (\(SubtitleTranslation.model)) in \(requests) request\(requests == 1 ? "" : "s").")
+        // Measured on the free plan: a request about every 18 seconds.
+        log(.info, "Sending \(lines.count - done.count) lines to Groq (\(SubtitleTranslation.model)). On its free plan this takes about \(max(1, (requests * 18 + 59) / 60)) min, because Groq limits the text per minute.")
+        let started = Date()
         progress(max(0.01, Double(done.count) / Double(lines.count) * 0.98), "Translating…")
 
         let client = GroqClient(apiKey: apiKey, log: log, status: { progress(0, $0) })
         let english = try await SubtitleTranslation.translate(lines, language: language, done: done, progress: { soFar in
-            progress(Double(soFar.count) / Double(lines.count) * 0.98, "Translated \(soFar.count) of \(lines.count) lines…")
+            progress(Double(soFar.count) / Double(lines.count) * 0.98, "Translated \(soFar.count) of \(lines.count) lines" + Self.timeLeft(since: started, done: soFar.count - done.count, left: lines.count - soFar.count) + "…")
             try? FileManager.default.createDirectory(at: AppPaths.cache, withIntermediateDirectories: true)
             try? JSONEncoder().encode(soFar).write(to: saved, options: .atomic)
         }, send: { try await client.translateText($0) })
@@ -208,6 +215,13 @@ struct SubtitleTranslator {
         let missing = lines.filter { english[$0.id] == nil }
         guard let first = missing.first else { return }
         log(.warning, "\(missing.count) line\(missing.count == 1 ? " was" : "s were") left as in the original, the first at \(TimeCode.format(cues[first.id].start)).")
+    }
+
+    /// ", about 3 min left", once enough is translated to tell.
+    private static func timeLeft(since started: Date, done: Int, left: Int) -> String {
+        guard done >= 3 * SubtitleTranslation.maxBatchLines, left > 0 else { return "" }
+        let seconds = Date().timeIntervalSince(started) / Double(done) * Double(left)
+        return seconds < 60 ? ", less than a minute left" : ", about \(Int((seconds / 60).rounded(.up))) min left"
     }
 
     private static func savedFile(_ lines: [TranslationLine]) -> URL {
@@ -333,8 +347,8 @@ struct ExtractorView: View {
                         Text(extracted.stream.isEnglish
                              ? "This track is already tagged English, so it probably needs no translation."
                              : model.engine == .google
-                                ? "Free, no key, takes seconds. Saved as \"Movie.en.srt\" with the same timing."
-                                : "Reads the surrounding lines, but takes minutes. Uses your free Groq key.")
+                                ? "Takes seconds and needs no key, but makes more mistakes."
+                                : "Best quality; a film takes several minutes. Uses your free Groq key.")
                             .font(.system(size: 11))
                             .foregroundColor(Theme.textFaint)
                         Spacer()

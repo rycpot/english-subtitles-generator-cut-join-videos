@@ -729,6 +729,21 @@ final class SubtitleTranslationTests: XCTestCase {
         XCTAssertEqual(text("Et puis\n... rien"), "Et puis ... rien")
     }
 
+    func testPacerWaitsUntilTheNextRequestFits() {
+        let pacer = TokenPacer(maxReply: 4000)
+        let now = Date()
+        XCTAssertEqual(pacer.delay(bytes: 4000, now: now), 0)
+        // 1,000 bytes were 500 tokens; the limit refills 100 tokens a second.
+        pacer.update(limit: "6000", remaining: "2000", reply: Data(#"{"usage":{"prompt_tokens":500}}"#.utf8), bytes: 1000, now: now)
+        XCTAssertEqual(pacer.delay(bytes: 2000, now: now), 30, accuracy: 0.01)
+        XCTAssertEqual(pacer.delay(bytes: 2000, now: now.addingTimeInterval(10)), 20, accuracy: 0.01)
+        XCTAssertEqual(pacer.delay(bytes: 2000, now: now.addingTimeInterval(60)), 0)
+        // Bigger than the whole limit: waits for a full allowance, not forever.
+        XCTAssertEqual(pacer.delay(bytes: 100_000, now: now), 40, accuracy: 0.01)
+        pacer.update(limit: nil, remaining: nil, reply: Data(), bytes: 1, now: now)
+        XCTAssertEqual(pacer.delay(bytes: 2000, now: now), 30, accuracy: 0.01)
+    }
+
     func testGoogleLanguageCodes() {
         XCTAssertEqual(["fre", "fra", "fr", "ger", "jpn", "chi", "nob", "pt-BR"].map(LanguageTag.google),
                        ["fr", "fr", "fr", "de", "ja", "zh-CN", "no", "pt"])

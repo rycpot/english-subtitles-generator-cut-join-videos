@@ -20,6 +20,7 @@ public enum SubtitleTranslation {
     public static let maxBatchLines = 50
     public static let maxBatchBytes = 4500
     static let contextLines = 4
+    public static let maxReplyTokens = 4096
 
     /// Thrown by the network call when Groq says a request is too big or its
     /// reply was not valid JSON: the batch is halved and asked again.
@@ -187,7 +188,7 @@ public enum SubtitleTranslation {
             "temperature": 0,
             "reasoning_effort": "low",
             "include_reasoning": false,
-            "max_completion_tokens": 4096,
+            "max_completion_tokens": maxReplyTokens,
             "messages": [["role": "system", "content": instructions],
                          ["role": "user", "content": String(decoding: input, as: UTF8.self)]],
             "response_format": ["type": "json_schema",
