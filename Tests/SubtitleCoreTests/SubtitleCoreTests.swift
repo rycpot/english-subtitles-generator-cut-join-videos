@@ -704,8 +704,33 @@ final class SubtitleTranslationTests: XCTestCase {
                      TranslationLine(id: 3, text: "- Eins\n- Zwei"), TranslationLine(id: 4, text: "こんにちは")]
         let rows = SubtitleTranslation.rows(lines)
         XCTAssertEqual(rows.map(\.id), [0, 2, 2, 3, 3, 4])
-        XCTAssertEqual(SubtitleTranslation.joinRows(rows, ["Hello", "- Yes?", "- No.", "- One", nil, "こんにちは"]),
-                       [0: "Hello", 2: "- Yes?\n- No."])
+        XCTAssertEqual(SubtitleTranslation.joinRows(rows, ["Hello", "Yes?", "- No.", "One", nil, nil]),
+                       [0: "Hello", 2: "- Yes?\n- No.", 3: "- One\n- Zwei"])
+    }
+
+    func testUnchangedOrForeignTextIsNotATranslation() {
+        XCTAssertEqual(SubtitleTranslation.usable(" No. ", for: "- Non."), "No.")
+        XCTAssertNil(SubtitleTranslation.usable("Non.", for: "- Non."))
+        XCTAssertNil(SubtitleTranslation.usable("Willa!", for: "Willa !"))
+        XCTAssertNil(SubtitleTranslation.usable("こんにちは", for: "こんにちは。"))
+        XCTAssertNil(SubtitleTranslation.usable(nil, for: "Non."))
+        XCTAssertEqual(SubtitleTranslation.spoken("- Non."), "Non.")
+        XCTAssertEqual(SubtitleTranslation.spoken("-5 degrés"), "-5 degrés")
+    }
+
+    func testOddLayoutIsTidiedBeforeTranslating() {
+        func text(_ s: String) -> String? { SubtitleTranslation.lines(from: [Cue(start: 0, end: 1, text: s)]).first?.text }
+        XCTAssertEqual(text("Commandant\n."), "Commandant.")
+        XCTAssertEqual(text("- C'est à vous ?\n- Non\n."), "- C'est à vous ?\n- Non.")
+        XCTAssertEqual(text("- Des Briseurs.\n-\nHum."), "- Des Briseurs.\n- Hum.")
+        XCTAssertEqual(text("- Oui, mais\nje reste.\n- Non !"), "- Oui, mais je reste.\n- Non !")
+        XCTAssertEqual(text("Et puis\n... rien"), "Et puis ... rien")
+    }
+
+    func testGoogleLanguageCodes() {
+        XCTAssertEqual(["fre", "fra", "fr", "ger", "jpn", "chi", "nob", "pt-BR"].map(LanguageTag.google),
+                       ["fr", "fr", "fr", "de", "ja", "zh-CN", "no", "pt"])
+        XCTAssertEqual([nil, "und", "", "eng", "x'y"].map(LanguageTag.google), [nil, nil, nil, nil, nil])
     }
 
     func testBatchesRespectLimits() {

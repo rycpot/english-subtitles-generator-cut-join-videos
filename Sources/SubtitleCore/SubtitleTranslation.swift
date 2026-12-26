@@ -35,9 +35,20 @@ public enum SubtitleTranslation {
         cues.enumerated().compactMap { i, cue in
             let text = SRTFile.plain(cue.text)
             guard text.unicodeScalars.contains(where: { $0.properties.isAlphabetic }) else { return nil }
-            let rows = text.components(separatedBy: "\n")
             // Two speakers keep a line each; otherwise a line break is only layout.
-            return TranslationLine(id: i, text: rows.filter(isSpeakerLine).count > 1 ? text : SubtitleBuilder.cleaned(text))
+            var rows: [String] = []
+            for row in text.components(separatedBy: "\n").map(SubtitleBuilder.cleaned) where !row.isEmpty {
+                if let last = rows.last, !isSpeakerLine(row) {
+                    rows[rows.count - 1] = last + " " + row
+                } else {
+                    if rows.last == "-" { rows.removeLast() }
+                    rows.append(row)
+                }
+            }
+            let separator = rows.filter(isSpeakerLine).count > 1 ? "\n" : " "
+            // Some files put the full stop on a line of its own.
+            return TranslationLine(id: i, text: rows.joined(separator: separator)
+                .replacingOccurrences(of: #"[ \n]+\.(?=\s|$)"#, with: ".", options: .regularExpression))
         }
     }
 
@@ -49,19 +60,31 @@ public enum SubtitleTranslation {
         }
     }
 
-    /// Puts translated rows back together. A subtitle counts only when all its
-    /// rows came back in English.
+    /// A row without the dash that marks a speaker, which translators sometimes drop.
+    public static func spoken(_ row: String) -> String {
+        row.replacingOccurrences(of: #"^\s*[-–—‐]\s*(?=[^\s\d])"#, with: "", options: .regularExpression)
+    }
+
+    /// The translation of a row, or nil when it isn't English or nothing changed.
+    public static func usable(_ english: String?, for row: String) -> String? {
+        guard let text = english?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+              SubtitleBuilder.foreignRatio(text) <= 0.3 else { return nil }
+        func letters(_ s: String) -> String { s.lowercased().filter(\.isLetter) }
+        return letters(text) == letters(row) ? nil : text
+    }
+
+    /// Puts translated rows (without their dashes) back together. A row that has
+    /// no translation stays as it was, next to the other speaker's English.
+    /// Subtitles without any translated row are left out.
     public static func joinRows(_ rows: [TranslationLine], _ english: [String?]) -> [Int: String] {
-        var parts: [Int: [String?]] = [:]
+        var parts: [Int: [String]] = [:]
+        var translated = Set<Int>()
         for (row, text) in zip(rows, english) {
-            let text = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let usable = !text.isEmpty && SubtitleBuilder.foreignRatio(text) <= 0.3
-            parts[row.id, default: []].append(usable ? text : nil)
+            if text != nil { translated.insert(row.id) }
+            let dash = spoken(row.text) == row.text ? "" : "- "
+            parts[row.id, default: []].append(text.map { dash + spoken($0) } ?? row.text)
         }
-        return parts.compactMapValues { rows in
-            let kept = rows.compactMap { $0 }
-            return kept.count == rows.count ? kept.joined(separator: "\n") : nil
-        }
+        return parts.filter { translated.contains($0.key) }.mapValues { $0.joined(separator: "\n") }
     }
 
     private static func isSpeakerLine(_ line: String) -> Bool {

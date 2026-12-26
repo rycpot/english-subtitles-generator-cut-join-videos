@@ -8,8 +8,6 @@ import WebKit
 /// longer supports the widget, so callers need a fallback.
 @MainActor
 final class GoogleTranslator: NSObject, WKNavigationDelegate {
-    /// Give up when Google hasn't translated anything after this long.
-    private static let startTimeout: TimeInterval = 25
     /// Finished (or stuck) when no further line arrives for this long.
     private static let stallTimeout: TimeInterval = 5
 
@@ -20,9 +18,10 @@ final class GoogleTranslator: NSObject, WKNavigationDelegate {
         body { margin: 0 }
         #lines div { position: absolute; top: 0; left: 0; white-space: nowrap; font-size: 10px }
         </style></head><body><div id="widget"></div><div id="lines"></div><script>
-        var failed = false, lastPick = 0;
-        function widgetReady() { new google.translate.TranslateElement({ autoDisplay: false }, 'widget'); }
-        function start(lines) {
+        var failed = false, lastPick = 0, options = { autoDisplay: false };
+        function widgetReady() { new google.translate.TranslateElement(options, 'widget'); }
+        function start(lines, language) {
+          if (language) { options.pageLanguage = language; }
           var box = document.getElementById('lines');
           lines.forEach(function (text) {
             var div = document.createElement('div');
@@ -62,8 +61,11 @@ final class GoogleTranslator: NSObject, WKNavigationDelegate {
 
     private var loaded: CheckedContinuation<Void, Error>?
 
-    /// The English for each text, or nil where Google left it alone.
-    func translate(_ texts: [String], progress: (Int) -> Void) async throws -> [String?] {
+    /// The English for each text, or nil where Google left it alone. Without a
+    /// language Google guesses it line by line, which fails on very short ones.
+    /// Gives up when nothing is translated within `startTimeout` seconds.
+    func translate(_ texts: [String], from language: String?, startTimeout: TimeInterval = 25,
+                   progress: (Int) -> Void) async throws -> [String?] {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let frame = NSRect(x: 0, y: 0, width: 480, height: 240)
@@ -90,7 +92,7 @@ final class GoogleTranslator: NSObject, WKNavigationDelegate {
             web.loadHTMLString(Self.page, baseURL: URL(string: "http://localhost/"))
         }
         let list = String(decoding: try JSONEncoder().encode(texts), as: UTF8.self)
-        _ = try await run("start(\(list))", in: web)
+        _ = try await run("start(\(list), '\(language ?? "")')", in: web)
 
         var done = 0
         var lastChange = Date()
@@ -106,7 +108,7 @@ final class GoogleTranslator: NSObject, WKNavigationDelegate {
             let idle = Date().timeIntervalSince(lastChange)
             if done == texts.count, idle > 0.5 { break }
             if done > 0, idle > Self.stallTimeout { break }
-            if done == 0, idle > Self.startTimeout {
+            if done == 0, idle > startTimeout {
                 throw SubtitleError(.nothingTranslated, state.menu ? "Google Translate did not answer" : "Google Translate did not start")
             }
         }

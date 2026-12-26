@@ -98,14 +98,15 @@ final class ExtractorModel: ToolModel {
         let engine = self.engine
         let apiKey = JobQueue.shared.apiKey
         if engine == .groq, apiKey == nil { return }
-        let language = LanguageTag.name(extracted.stream.tags?["language"])
+        let code = extracted.stream.tags?["language"]
+        let language = LanguageTag.name(code)
         let out = Self.uniqueURL(in: file.deletingLastPathComponent(), base: "\(Self.baseName(file)).en", ext: "srt")
         start("Translating \(extracted.url.lastPathComponent) to English with \(engine.rawValue)") { tools in
             let translator = SubtitleTranslator(log: tools.log, progress: tools.progress)
             let cues: [Cue]
             if engine == .google {
                 do {
-                    cues = try await translator.translateWithGoogle(extracted.cues)
+                    cues = try await translator.translateWithGoogle(extracted.cues, language: LanguageTag.google(code))
                 } catch let error as SubtitleError where error.code != .emptySubtitles {
                     // Google may drop its free widget at any time.
                     guard let apiKey else {
@@ -135,30 +136,42 @@ struct SubtitleTranslator {
     let log: (LogLevel, String) -> Void
     let progress: (Double, String) -> Void
 
-    func translateWithGoogle(_ cues: [Cue]) async throws -> [Cue] {
+    func translateWithGoogle(_ cues: [Cue], language: String?) async throws -> [Cue] {
         let lines = SubtitleTranslation.lines(from: cues)
         guard !lines.isEmpty else { throw SubtitleError(.emptySubtitles) }
         progress(0.02, "Translating…")
-        var english: [Int: String] = [:]
-        // Lines Google skipped are tried once more on a fresh page.
+        let rows = SubtitleTranslation.rows(lines)
+        var results = [String?](repeating: nil, count: rows.count)
+        // Lines Google skipped are tried once more on a fresh page, where Google
+        // guesses their language in case the file's label is wrong.
         for attempt in 1...2 {
-            let rows = SubtitleTranslation.rows(lines.filter { english[$0.id] == nil })
-            if rows.isEmpty { break }
+            let open = rows.indices.filter { results[$0] == nil && rows[$0].text.contains(where: \.isLetter) }
+            if open.isEmpty { break }
             do {
-                let result = try await GoogleTranslator().translate(rows.map(\.text)) { done in
-                    if attempt == 1 { progress(Double(done) / Double(rows.count) * 0.95, "Translated \(done) of \(rows.count) lines…") }
+                let answers = try await GoogleTranslator().translate(
+                    open.map { SubtitleTranslation.spoken(rows[$0].text) },
+                    from: attempt == 1 ? language : nil,
+                    startTimeout: open.count == rows.count ? 25 : 8) { done in
+                    if attempt == 1 { progress(Double(done) / Double(open.count) * 0.95, "Translated \(done) of \(open.count) lines…") }
                 }
-                english.merge(SubtitleTranslation.joinRows(rows, result)) { $1 }
-            } catch let error as SubtitleError where attempt == 2 {
-                log(.detail, "Second try: \(error.description)")
+                for (i, answer) in zip(open, answers) {
+                    results[i] = SubtitleTranslation.usable(answer, for: rows[i].text)
+                }
+            } catch let error as SubtitleError where attempt == 2 || (language != nil && error.code == .nothingTranslated) {
+                log(.detail, "Try \(attempt): \(error.description)")
             }
         }
         // Few lines back means Google stopped part-way: not worth saving.
-        guard english.count * 2 >= lines.count else {
-            throw SubtitleError(.nothingTranslated, "Google translated only \(english.count) of \(lines.count) lines")
+        let translated = results.compactMap { $0 }.count
+        guard translated * 2 >= rows.count else {
+            throw SubtitleError(.nothingTranslated, "Google translated only \(translated) of \(rows.count) lines")
         }
-        reportMissing(lines, english, cues)
-        return SubtitleTranslation.apply(english, to: cues)
+        let same = rows.indices.filter { results[$0] == nil && rows[$0].text.contains(where: \.isLetter) }
+        if let first = same.first {
+            let examples = same.prefix(5).map { "“\(SubtitleTranslation.spoken(rows[$0].text))”" }.joined(separator: ", ")
+            log(.info, "Google returned \(same.count) line\(same.count == 1 ? "" : "s") unchanged. Names are normal here; anything else is still in the original language. First at \(TimeCode.format(cues[rows[first].id].start)): \(examples)")
+        }
+        return SubtitleTranslation.apply(SubtitleTranslation.joinRows(rows, results), to: cues)
     }
 
     /// Through Groq, saving each finished batch so that a job stopped by the

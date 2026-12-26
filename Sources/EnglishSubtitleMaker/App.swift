@@ -358,16 +358,28 @@ extension SelfTest {
             Cue(start: Double(i), end: Double(i) + 0.9,
                 text: i % 5 == 3 ? phrases[3] : "\(phrases[i % 5]) \(i)")
         }
+        // Lines Google left in French when it had to guess their language.
+        let short = ["Non.", "Non !", "Commandant.", "Papa...", "Hein ?", "Chut.", "Continue.", "On arrive.", "Vas-y.",
+                     "- Oui, Madame.\n- Monte.", "- C'est encore loin ?\n- Non.", "- Tu es blessée ?\n- Non.", "Willa !"]
+            .enumerated().map { Cue(start: Double($0), end: Double($0) + 0.9, text: $1) }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         Task { @MainActor in
             let started = Date()
             do {
                 let out = try await SubtitleTranslator(log: { _, text in print("  " + text) }, progress: { _, _ in })
-                    .translateWithGoogle(cues)
+                    .translateWithGoogle(cues, language: "fr")
                 let changed = zip(cues, out).filter { $0.text != $1.text }.count
                 print("\(changed) of \(cues.count) lines changed in \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
                 out.prefix(5).forEach { print("  \($0.text)") }
+                for language in ["fr", nil] {
+                    print("Short lines, language \(language ?? "guessed"):")
+                    let texts = (try? await GoogleTranslator().translate(short.map(\.text), from: language) { _ in }) ?? []
+                    print("  raw: \(texts.map { $0 ?? "(unchanged)" })")
+                }
+                let brief = try await SubtitleTranslator(log: { _, text in print("  " + text) }, progress: { _, _ in })
+                    .translateWithGoogle(short, language: "fr")
+                print("  final: \(brief.map(\.text))")
                 let ok = changed == cues.count && out[0].text.lowercased().contains("hello") && out[3].text.contains("\n")
                 print(ok ? "GOOGLE OK" : "GOOGLE FAILED")
                 exit(ok ? 0 : 1)

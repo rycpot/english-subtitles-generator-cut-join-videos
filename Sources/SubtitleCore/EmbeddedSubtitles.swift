@@ -15,6 +15,17 @@ public enum LanguageTag {
         return Locale(identifier: "en").localizedString(forLanguageCode: lookup) ?? code
     }
 
+    /// The code Google Translate uses: "fre" → "fr". Nil when untagged, unknown
+    /// or English, so that Google works the language out by itself.
+    public static func google(_ code: String?) -> String? {
+        guard let code = code?.lowercased(), !isEnglish(code) else { return nil }
+        if code.hasPrefix("zh-") { return code.contains("tw") || code.contains("hant") || code.contains("hk") ? "zh-TW" : "zh-CN" }
+        let base = String(code.prefix { $0 != "-" && $0 != "_" })
+        let short = bibliographic[base] ?? Locale.canonicalLanguageIdentifier(from: base)
+        guard short.count == 2 else { return nil }
+        return ["zh": "zh-CN", "nb": "no", "nn": "no", "he": "iw", "jv": "jw"][short] ?? short
+    }
+
     public static func isEnglish(_ code: String?) -> Bool {
         guard let code = code?.lowercased() else { return false }
         return code == "en" || code == "eng" || code.hasPrefix("en-")
