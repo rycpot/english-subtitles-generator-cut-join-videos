@@ -20,32 +20,40 @@ struct ChunkPlan: Codable {
 }
 
 /// Turns one video file into `<name>.srt`:
-/// probe → extract mono 16 kHz audio → measure loudness → split into ≤30 s
-/// parts at quiet moments → Groq translates each part to English → build and save the SRT.
+/// probe → extract mono 16 kHz audio → measure loudness → split at quiet moments →
+/// speech to text → build and save the SRT.
+/// Gemini gets parts of up to 15 minutes and writes them down with a time for each
+/// word; the lines are then translated. Groq's Whisper gets parts of up to 30 s and
+/// answers in English straight away.
 final class Pipeline {
-    /// Groq's free tier allows 20 requests a minute; stay just under it.
-    static let minSecondsBetweenRequests: Double = 3.1
+    /// Groq's free tier allows 10 requests a minute; stay just under it.
+    static let minSecondsBetweenRequests: Double = 6.2
+    static let groqRequestsPerDay = 100
+    /// Keeps Gemini's parts of 15 min under its free tokens per minute.
+    static let minSecondsBetweenGeminiRequests: Double = 15
     /// Parts whose loudest moment is quieter than this are not uploaded.
     static let silenceThresholdDB: Double = -50
 
     let input: URL
     let ffmpeg: URL
     let settings: PipelineSettings
-    let apiKey: String?
+    let groqKey: String?
+    let geminiKey: String?
     let log: (LogLevel, String) -> Void
     let progress: (Double, String) -> Void
     /// Asks the user which audio track to use when there are several.
     /// Gets all tracks and the suggested one; returns nil to cancel.
     let chooseTrack: (([AudioStream], AudioStream) async -> AudioStream?)?
 
-    init(input: URL, ffmpeg: URL, settings: PipelineSettings, apiKey: String?,
+    init(input: URL, ffmpeg: URL, settings: PipelineSettings, groqKey: String?, geminiKey: String?,
          log: @escaping (LogLevel, String) -> Void,
          progress: @escaping (Double, String) -> Void,
          chooseTrack: (([AudioStream], AudioStream) async -> AudioStream?)? = nil) {
         self.input = input
         self.ffmpeg = ffmpeg
         self.settings = settings
-        self.apiKey = apiKey
+        self.groqKey = groqKey
+        self.geminiKey = geminiKey
         self.log = log
         self.progress = progress
         self.chooseTrack = chooseTrack
@@ -85,7 +93,88 @@ final class Pipeline {
         }
         if prepareOnly { return workDir }
 
-        guard let apiKey, !apiKey.isEmpty else { throw SubtitleError(.apiKeyMissing) }
+        let cues = settings.service == .gemini
+            ? try await transcribeWithGemini(plan, in: workDir)
+            : try await translateWithWhisper(plan, in: workDir)
+        progress(0.99, "Writing subtitles…")
+        guard !cues.isEmpty else { throw SubtitleError(.noSpeech) }
+        if fm.fileExists(atPath: outputURL.path) {
+            let backup = outputURL.appendingPathExtension("bak")
+            try? fm.removeItem(at: backup)
+            if (try? fm.moveItem(at: outputURL, to: backup)) != nil {
+                log(.info, "Existing \(outputURL.lastPathComponent) kept as \(backup.lastPathComponent).")
+            }
+        }
+        do {
+            try SubtitleBuilder.srt(from: cues).write(to: outputURL, atomically: true, encoding: .utf8)
+        } catch {
+            throw SubtitleError(.writeFailed, "\(outputURL.path): \(error.localizedDescription)")
+        }
+        log(.detail, "\(cues.count) subtitle lines written.")
+        try? fm.removeItem(at: workDir)
+        return outputURL
+    }
+
+    // MARK: - Gemini
+
+    /// Has Gemini write down each part, then translates the lines to English.
+    private func transcribeWithGemini(_ plan: ChunkPlan, in workDir: URL) async throws -> [Cue] {
+        guard let geminiKey, !geminiKey.isEmpty else { throw SubtitleError(.apiKeyMissing) }
+        let client = GeminiClient(apiKey: geminiKey, log: log)
+        var transcripts: [Gemini.Transcript] = []
+        var cues: [Cue] = []
+        var lastRequest: Date?
+        let total = plan.parts.count
+        for (i, part) in plan.parts.enumerated() where !part.silent {
+            try Task.checkCancellation()
+            let label = "Part \(i + 1)/\(total) (\(Self.clock(part.start))–\(Self.clock(part.end)))"
+            let resultFile = resultURL(workDir, i)
+            let transcript: Gemini.Transcript
+            if let data = try? Data(contentsOf: resultFile),
+               let saved = try? JSONDecoder().decode(Gemini.Transcript.self, from: data) {
+                transcript = saved
+            } else {
+                progress(0.30 + 0.45 * Double(i) / Double(total), "Gemini is listening to part \(i + 1) of \(total)…")
+                if let lastRequest {
+                    let wait = Self.minSecondsBetweenGeminiRequests - Date().timeIntervalSince(lastRequest)
+                    if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+                }
+                lastRequest = Date()
+                transcript = try await client.transcribe(file: workDir.appendingPathComponent(part.file), mimeType: plan.mimeType)
+                if transcript.problem == nil {
+                    try? JSONEncoder().encode(transcript).write(to: resultFile, options: .atomic)
+                }
+            }
+            if let problem = transcript.problem {
+                let heard = transcript.words.last.map { "only up to \(Self.clock(part.start + $0.end))" } ?? "not at all"
+                log(.warning, "\(label): Google stopped early (\(problem)), so this part has subtitles \(heard).")
+            }
+            let length = part.end - part.start
+            let lines = Gemini.cues(from: transcript.words).filter { $0.start < length }
+            let sample = lines.prefix(3).map(\.text).joined(separator: " / ").prefix(90)
+            log(.detail, "\(label): \(lines.count) lines, \(transcript.words.count) words: \(sample)")
+            cues += lines.map { Cue(start: part.start + $0.start, end: part.start + min($0.end, length), text: $0.text) }
+            transcripts.append(transcript)
+        }
+        guard !cues.isEmpty else { throw SubtitleError(.noSpeech) }
+
+        let (code, english) = Gemini.language(of: transcripts)
+        if english {
+            log(.info, "The film is in English, so nothing needs translating.")
+        } else {
+            log(.info, "Gemini heard \(cues.count) lines\(LanguageTag.name(code).map { ", mostly \($0)" } ?? ""). Translating them to English…")
+            let progress = self.progress
+            let translator = SubtitleTranslator(log: log, progress: { progress(0.75 + 0.23 * $0, $1) })
+            cues = try await translator.translate(cues, languageCode: code, engine: settings.translator, groqKey: groqKey)
+        }
+        return SubtitleBuilder.polished(cues)
+    }
+
+    // MARK: - Groq
+
+    /// Whisper hears each part and answers in English.
+    private func translateWithWhisper(_ plan: ChunkPlan, in workDir: URL) async throws -> [Cue] {
+        guard let apiKey = groqKey, !apiKey.isEmpty else { throw SubtitleError(.apiKeyMissing) }
         let progress = self.progress
         let client = GroqClient(apiKey: apiKey, log: log, status: { progress(0, $0) })
 
@@ -167,25 +256,7 @@ final class Pipeline {
         }
         let silentCount = plan.parts.filter(\.silent).count
         log(.info, "Processed \(total - silentCount) parts" + (silentCount > 0 ? ", skipped \(silentCount) silent" : "") + ".")
-
-        progress(0.99, "Writing subtitles…")
-        let cues = SubtitleBuilder.buildCues(from: results)
-        guard !cues.isEmpty else { throw SubtitleError(.noSpeech) }
-        if fm.fileExists(atPath: outputURL.path) {
-            let backup = outputURL.appendingPathExtension("bak")
-            try? fm.removeItem(at: backup)
-            if (try? fm.moveItem(at: outputURL, to: backup)) != nil {
-                log(.info, "Existing \(outputURL.lastPathComponent) kept as \(backup.lastPathComponent).")
-            }
-        }
-        do {
-            try SubtitleBuilder.srt(from: cues).write(to: outputURL, atomically: true, encoding: .utf8)
-        } catch {
-            throw SubtitleError(.writeFailed, "\(outputURL.path): \(error.localizedDescription)")
-        }
-        log(.detail, "\(cues.count) subtitle lines written.")
-        try? fm.removeItem(at: workDir)
-        return outputURL
+        return SubtitleBuilder.buildCues(from: results)
     }
 
     // MARK: - Preparation
@@ -253,7 +324,10 @@ final class Pipeline {
                                            step: "Finding pauses…", progressFromPTS: true)
         let loudness = FFmpegOutput.parseLoudness(envelope.stdout.components(separatedBy: "\n"))
         if loudness.isEmpty { log(.warning, "Could not measure loudness; cutting at fixed points.") }
-        let cuts = ChunkPlanner.cutPoints(duration: duration, loudness: loudness)
+        let gemini = settings.service == .gemini
+        let cuts = gemini
+            ? ChunkPlanner.cutPoints(duration: duration, loudness: loudness, target: Gemini.partLength, minLength: Gemini.minPartLength)
+            : ChunkPlanner.cutPoints(duration: duration, loudness: loudness)
 
         // 4. Split.
         progress(0.28, "Splitting audio…")
@@ -286,11 +360,18 @@ final class Pipeline {
         }
         let longest = parts.map { $0.end - $0.start }.max() ?? 0
         let silentCount = parts.filter(\.silent).count
-        log(.info, "Split into \(parts.count) part\(parts.count == 1 ? "" : "s") (longest \(Int(longest.rounded(.up))) s)"
+        log(.info, "Split into \(parts.count) part\(parts.count == 1 ? "" : "s") (longest \(gemini ? Self.clock(longest) : "\(Int(longest.rounded(.up))) s"))"
             + (silentCount > 0 ? ", \(silentCount) silent." : "."))
         let requests = parts.count - silentCount
-        let minutes = Double(requests) * Self.minSecondsBetweenRequests / 60
-        log(.info, "Estimated time: about \(max(1, Int(minutes.rounded(.up)))) min (\(requests) requests to Groq).")
+        if gemini {
+            log(.info, "\(requests) request\(requests == 1 ? "" : "s") to Gemini.")
+        } else {
+            let minutes = Double(requests) * Self.minSecondsBetweenRequests / 60
+            log(.info, "Estimated time: about \(max(1, Int(minutes.rounded(.up)))) min (\(requests) requests to Groq).")
+            if requests > Self.groqRequestsPerDay {
+                log(.warning, "Groq's free plan allows about \(Self.groqRequestsPerDay) requests a day, so this film needs several days. Finished parts are remembered. Gemini has no such problem.")
+            }
+        }
 
         let plan = ChunkPlan(mimeType: mime, duration: duration, track: track.summary, parts: parts)
         try JSONEncoder().encode(plan).write(to: workDir.appendingPathComponent("plan.json"), options: .atomic)

@@ -6,7 +6,8 @@ import SwiftUI
 enum Entry {
     @MainActor static func main() {
         if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--selftest" {
-            SelfTest.run(input: URL(fileURLWithPath: CommandLine.arguments[2]))
+            SelfTest.run(input: URL(fileURLWithPath: CommandLine.arguments[2]),
+                         service: CommandLine.arguments.last == "gemini" ? .gemini : .groq)
         }
         if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--selftest-tools" {
             SelfTest.runTools(folder: URL(fileURLWithPath: CommandLine.arguments[2]))
@@ -60,13 +61,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// `EnglishSubtitleMaker --selftest <file>`: runs everything up to the upload
 /// (probe, extract, find pauses, split) and prints the log. Used by CI.
 enum SelfTest {
-    static func run(input: URL) -> Never {
+    static func run(input: URL, service: SpeechService) -> Never {
         guard let ffmpeg = AppPaths.findFFmpeg() else {
             print("FAIL: ffmpeg not found")
             exit(2)
         }
         print("ffmpeg: \(ffmpeg.path)")
-        let pipeline = Pipeline(input: input, ffmpeg: ffmpeg, settings: .current(), apiKey: nil,
+        var settings = PipelineSettings.current()
+        settings.service = service
+        let pipeline = Pipeline(input: input, ffmpeg: ffmpeg, settings: settings, groqKey: nil, geminiKey: nil,
                                 log: { _, text in print(text) }, progress: { _, _ in })
         Task.detached {
             do {

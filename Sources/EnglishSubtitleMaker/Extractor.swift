@@ -141,6 +141,24 @@ struct SubtitleTranslator {
     let log: (LogLevel, String) -> Void
     let progress: (Double, String) -> Void
 
+    /// Uses the chosen service, and the other one when that isn't possible.
+    func translate(_ cues: [Cue], languageCode: String?, engine: TranslationEngine, groqKey: String?) async throws -> [Cue] {
+        let name = LanguageTag.name(languageCode)
+        let google = LanguageTag.google(languageCode)
+        guard let groqKey else {
+            if engine == .groq { log(.info, "No Groq key is saved, so Google Translate does it.") }
+            return try await translateWithGoogle(cues, language: google)
+        }
+        do {
+            return engine == .groq ? try await translateWithGroq(cues, language: name, apiKey: groqKey)
+                                   : try await translateWithGoogle(cues, language: google)
+        } catch let error as SubtitleError {
+            log(.warning, "\(error.description). Using \(engine == .groq ? "Google Translate" : "Groq") instead…")
+            return engine == .groq ? try await translateWithGoogle(cues, language: google)
+                                   : try await translateWithGroq(cues, language: name, apiKey: groqKey)
+        }
+    }
+
     func translateWithGoogle(_ cues: [Cue], language: String?) async throws -> [Cue] {
         let lines = SubtitleTranslation.lines(from: cues)
         guard !lines.isEmpty else { throw SubtitleError(.emptySubtitles) }
@@ -317,7 +335,7 @@ struct ExtractorView: View {
 
     private func translateCard(_ extracted: ExtractorModel.Extracted) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            if model.engine == .groq, queue.apiKey == nil { APIKeyBar(tab: .extract) }
+            if model.engine == .groq, queue.apiKey == nil { APIKeyBar(service: .groq, tab: .extract) }
             Card {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {

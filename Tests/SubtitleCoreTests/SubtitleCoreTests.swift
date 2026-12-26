@@ -729,6 +729,63 @@ final class SubtitleTranslationTests: XCTestCase {
         XCTAssertEqual(text("Et puis\n... rien"), "Et puis ... rien")
     }
 
+    // MARK: Gemini
+
+    private let geminiReply = Data("""
+        {"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[
+          {"audioTranscription":{"text":"¿Vienes? No, gracias.","languageCode":"es-ES","words":[
+            {"word":"Vienes","startOffset":"1.200s","endOffset":"1.600s"},
+            {"word":"No","startOffset":"2.500s","endOffset":"2.700s"},
+            {"word":"gracias","startOffset":"2.800s","endOffset":"9s"}]}},
+          {"text":"Bueno","audioTranscription":{"languageCode":"en-US","words":[{"word":"Bueno","startOffset":"12s","endOffset":"12.500s"}]}}
+        ]}}],"usageMetadata":{"promptTokenCount":750}}
+        """.utf8)
+
+    func testGeminiReplyKeepsPunctuationAndTimes() throws {
+        let reply = try XCTUnwrap(Gemini.parse(geminiReply))
+        XCTAssertEqual(reply.words.map(\.text), [" ¿Vienes? ", "No, ", "gracias.", " Bueno"])
+        XCTAssertEqual(reply.words.map(\.start), [1.2, 2.5, 2.8, 12])
+        XCTAssertEqual(reply.words[2].end, 4.8, accuracy: 0.001)   // the pause after it is cut off
+        XCTAssertEqual(reply.languages, ["es-ES": 15, "en-US": 5])
+        XCTAssertNil(reply.problem)
+        XCTAssertEqual(Gemini.cues(from: reply.words).map(\.text), ["¿Vienes?", "No, gracias.", "Bueno"])
+        XCTAssertEqual(Gemini.language(of: [reply]).code, "es-ES")
+        XCTAssertTrue(Gemini.language(of: [Gemini.Transcript(words: [], languages: ["en-GB": 990, "fr-FR": 10])]).english)
+    }
+
+    func testGeminiProblems() {
+        XCTAssertNil(Gemini.parse(Data("<html>".utf8)))
+        // Text without any times can't become subtitles; silence is fine.
+        XCTAssertNil(Gemini.parse(Data(#"{"candidates":[{"content":{"parts":[{"text":"Hola"}]}}]}"#.utf8)))
+        XCTAssertEqual(Gemini.parse(Data(#"{"candidates":[{"finishReason":"STOP"}]}"#.utf8))?.words, [])
+        XCTAssertEqual(Gemini.parse(Data(#"{"candidates":[{"finishReason":"MAX_TOKENS"}]}"#.utf8))?.problem, "MAX_TOKENS")
+        XCTAssertEqual(Gemini.parse(Data(#"{"promptFeedback":{"blockReason":"OTHER"}}"#.utf8))?.problem, "OTHER")
+        let minute = Gemini.failure(from: Data(#"{"error":{"code":429,"message":"Slow down","details":[{"violations":[{"quotaId":"GenerateContentInputTokensPerModelPerMinute-FreeTier"}]},{"retryDelay":"34s"}]}}"#.utf8))
+        XCTAssertEqual(minute, Gemini.Failure(message: "Slow down", retryAfter: 34, isDaily: false, isBadKey: false))
+        XCTAssertTrue(Gemini.failure(from: Data(#"{"error":{"message":"x","details":[{"violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}"#.utf8)).isDaily)
+        XCTAssertTrue(Gemini.failure(from: Data(#"{"error":{"message":"x","details":[{"reason":"API_KEY_INVALID"}]}}"#.utf8)).isBadKey)
+    }
+
+    func testGeminiWordsMissingFromTheTextStillWork() {
+        XCTAssertEqual(Gemini.split("Hello there", at: ["Hi", "there"]), [" Hi", " there"])
+        XCTAssertEqual(Gemini.split("", at: []), [])
+    }
+
+    func testGeminiCuesBreakLongSpeech() {
+        // 40 words without a pause, a comma after every seventh.
+        let words = (0..<40).map { i in
+            TimedWord(text: i % 7 == 6 ? " word\(i)," : " word\(i)", start: Double(i) * 0.4, end: Double(i) * 0.4 + 0.35)
+        }
+        let cues = Gemini.cues(from: words)
+        XCTAssertEqual(cues.map(\.text).joined(separator: " "), words.map(\.text).joined().trimmingCharacters(in: .whitespaces))
+        XCTAssertTrue(cues.allSatisfy { $0.end - $0.start <= 6.6 && $0.text.count <= 84 })
+        XCTAssertTrue(cues[0].text.hasSuffix(","))
+        // "Mr." doesn't end a sentence; music notes in brackets are dropped.
+        let title = [TimedWord(text: " Good evening Mr.", start: 0, end: 1.5), TimedWord(text: " Smith.", start: 1.8, end: 2.2),
+                     TimedWord(text: " [Music]", start: 5, end: 6)]
+        XCTAssertEqual(Gemini.cues(from: title).map(\.text), ["Good evening Mr. Smith."])
+    }
+
     func testPacerWaitsUntilTheNextRequestFits() {
         let pacer = TokenPacer(maxReply: 4000)
         let now = Date()
