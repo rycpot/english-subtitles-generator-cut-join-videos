@@ -714,6 +714,8 @@ final class SubtitleTranslationTests: XCTestCase {
         XCTAssertNil(SubtitleTranslation.usable("Willa!", for: "Willa !"))
         XCTAssertNil(SubtitleTranslation.usable("こんにちは", for: "こんにちは。"))
         XCTAssertNil(SubtitleTranslation.usable(nil, for: "Non."))
+        XCTAssertEqual(SubtitleTranslation.usableRows("- What?\n- Non.", for: "- Quoi ?\n- Non."), ["- What?", nil])
+        XCTAssertEqual(SubtitleTranslation.usableRows("- What? - No.", for: "- Quoi ?\n- Non."), [nil, nil])
         XCTAssertEqual(SubtitleTranslation.spoken("- Non."), "Non.")
         XCTAssertEqual(SubtitleTranslation.spoken("-5 degrés"), "-5 degrés")
     }

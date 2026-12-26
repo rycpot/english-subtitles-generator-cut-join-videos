@@ -25,7 +25,10 @@ final class GoogleTranslator: NSObject, WKNavigationDelegate {
           var box = document.getElementById('lines');
           lines.forEach(function (text) {
             var div = document.createElement('div');
-            div.textContent = text;
+            text.split('\\n').forEach(function (row, i) {
+              if (i > 0) { div.appendChild(document.createElement('br')); }
+              div.appendChild(document.createTextNode(row));
+            });
             box.appendChild(div);
           });
           var script = document.createElement('script');
@@ -48,7 +51,11 @@ final class GoogleTranslator: NSObject, WKNavigationDelegate {
         }
         function results() {
           var divs = Array.from(document.querySelectorAll('#lines > div'));
-          return JSON.stringify(divs.map(function (d) { return isDone(d) ? d.textContent : null; }));
+          return JSON.stringify(divs.map(function (d) {
+            if (!isDone(d)) { return null; }
+            d.querySelectorAll('br').forEach(function (br) { br.replaceWith('\\n'); });
+            return d.textContent;
+          }));
         }
         </script></body></html>
         """
@@ -61,7 +68,8 @@ final class GoogleTranslator: NSObject, WKNavigationDelegate {
 
     private var loaded: CheckedContinuation<Void, Error>?
 
-    /// The English for each text, or nil where Google left it alone. Without a
+    /// The English for each text, or nil where Google left it alone. Rows of one
+    /// text are translated together and stay separate rows. Without a
     /// language Google guesses it line by line, which fails on very short ones.
     /// Gives up when nothing is translated within `startTimeout` seconds.
     func translate(_ texts: [String], from language: String?, startTimeout: TimeInterval = 25,

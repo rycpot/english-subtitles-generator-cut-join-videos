@@ -73,6 +73,15 @@ public enum SubtitleTranslation {
         return letters(text) == letters(row) ? nil : text
     }
 
+    /// The usable translation of each row of a text that was translated as a whole.
+    /// All nil when the answer has other rows, as it is unclear which is which.
+    public static func usableRows(_ english: String?, for text: String) -> [String?] {
+        let rows = text.components(separatedBy: "\n")
+        let answer = english?.components(separatedBy: "\n") ?? []
+        guard answer.count == rows.count else { return rows.map { _ in nil } }
+        return zip(answer, rows).map { usable($0, for: $1) }
+    }
+
     /// Puts translated rows (without their dashes) back together. A row that has
     /// no translation stays as it was, next to the other speaker's English.
     /// Subtitles without any translated row are left out.

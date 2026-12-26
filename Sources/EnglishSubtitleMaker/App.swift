@@ -360,7 +360,8 @@ extension SelfTest {
         }
         // Lines Google left in French when it had to guess their language.
         let short = ["Non.", "Non !", "Commandant.", "Papa...", "Hein ?", "Chut.", "Continue.", "On arrive.", "Vas-y.",
-                     "- Oui, Madame.\n- Monte.", "- C'est encore loin ?\n- Non.", "- Tu es blessée ?\n- Non.", "Willa !"]
+                     "- Oui, Madame.\n- Monte.", "- C'est encore loin ?\n- Non.", "- Tu es blessée ?\n- Non.", "- Quoi ?\n- Viens.",
+                     "- Merci.\n- Tiens.", "- Je ne peux pas.\n- Mais si.", "Willa !"]
             .enumerated().map { Cue(start: Double($0), end: Double($0) + 0.9, text: $1) }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)

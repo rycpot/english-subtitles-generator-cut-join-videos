@@ -142,23 +142,28 @@ struct SubtitleTranslator {
         progress(0.02, "Translating…")
         let rows = SubtitleTranslation.rows(lines)
         var results = [String?](repeating: nil, count: rows.count)
-        // Lines Google skipped are tried once more on a fresh page, where Google
+        // Two speakers go to Google together, so that it sees what is answered.
+        do {
+            let answers = try await GoogleTranslator().translate(lines.map(\.text), from: language) { done in
+                progress(Double(done) / Double(lines.count) * 0.95, "Translated \(done) of \(lines.count) lines…")
+            }
+            results = zip(lines, answers).flatMap { SubtitleTranslation.usableRows($1, for: $0.text) }
+        } catch let error as SubtitleError where language != nil && error.code == .nothingTranslated {
+            log(.detail, "First try: \(error.description)")
+        }
+        // Rows Google skipped are tried once more, each on its own, and Google
         // guesses their language in case the file's label is wrong.
-        for attempt in 1...2 {
-            let open = rows.indices.filter { results[$0] == nil && rows[$0].text.contains(where: \.isLetter) }
-            if open.isEmpty { break }
+        let skipped = rows.indices.filter { results[$0] == nil && rows[$0].text.contains(where: \.isLetter) }
+        if !skipped.isEmpty {
             do {
                 let answers = try await GoogleTranslator().translate(
-                    open.map { SubtitleTranslation.spoken(rows[$0].text) },
-                    from: attempt == 1 ? language : nil,
-                    startTimeout: open.count == rows.count ? 25 : 8) { done in
-                    if attempt == 1 { progress(Double(done) / Double(open.count) * 0.95, "Translated \(done) of \(open.count) lines…") }
-                }
-                for (i, answer) in zip(open, answers) {
+                    skipped.map { SubtitleTranslation.spoken(rows[$0].text) }, from: nil,
+                    startTimeout: skipped.count == rows.count ? 25 : 8) { _ in }
+                for (i, answer) in zip(skipped, answers) {
                     results[i] = SubtitleTranslation.usable(answer, for: rows[i].text)
                 }
-            } catch let error as SubtitleError where attempt == 2 || (language != nil && error.code == .nothingTranslated) {
-                log(.detail, "Try \(attempt): \(error.description)")
+            } catch let error as SubtitleError {
+                log(.detail, "Second try: \(error.description)")
             }
         }
         // Few lines back means Google stopped part-way: not worth saving.
