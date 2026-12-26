@@ -2,6 +2,7 @@ import Foundation
 
 public enum Groq {
     public static let translationsURL = URL(string: "https://api.groq.com/openai/v1/audio/translations")!
+    public static let chatURL = URL(string: "https://api.groq.com/openai/v1/chat/completions")!
     public static let modelsURL = URL(string: "https://api.groq.com/openai/v1/models")!
     /// whisper-large-v3 is the only Groq Whisper model that translates to
     /// English; "turbo" rejects translation requests.

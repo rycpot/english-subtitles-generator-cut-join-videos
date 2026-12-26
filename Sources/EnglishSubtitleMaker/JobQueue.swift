@@ -36,7 +36,7 @@ final class JobQueue: ObservableObject {
     static let shared = JobQueue()
 
     @Published var jobs: [Job] = []
-    /// A separate log for each tab (Subtitles, Cutter, Joiner).
+    /// A separate log for each tab.
     @Published private(set) var logs: [AppTab: [LogLine]] = [:]
     @Published var progress: Double = 0
     @Published var step: String = "Drop a video file to start."
@@ -59,7 +59,7 @@ final class JobQueue: ObservableObject {
     }()
     private var logFiles: [AppTab: FileHandle] = [:]
 
-    /// ~/Library/Logs/EnglishSubtitleMaker/Subtitles.log, Cutter.log, Joiner.log
+    /// ~/Library/Logs/EnglishSubtitleMaker/Subtitles.log, Extract.log, Cutter.log, …
     private func logFile(_ tab: AppTab) -> FileHandle? {
         if let handle = logFiles[tab] { return handle }
         let fm = FileManager.default
@@ -106,34 +106,35 @@ final class JobQueue: ObservableObject {
 
     // MARK: API key
 
-    func saveKey(_ key: String) {
+    /// `tab`: whose log shows the result of the check.
+    func saveKey(_ key: String, tab: AppTab = .subtitles) {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         do {
             try APIKeyStore.save(trimmed)
             apiKey = trimmed
-            append(.info, "API key saved. Checking it with Groq…")
+            append(.info, "API key saved. Checking it with Groq…", to: tab)
             if !trimmed.hasPrefix("gsk_") {
-                append(.warning, "Groq keys normally start with \"gsk_\". Double-check you copied the whole key.")
+                append(.warning, "Groq keys normally start with \"gsk_\". Double-check you copied the whole key.", to: tab)
             }
             Task {
                 if let err = await GroqClient(apiKey: trimmed, log: { _, _ in }).verifyKey() {
-                    append(.error, err.description)
-                    append(.detail, "→ \(err.code.hint)")
+                    append(.error, err.description, to: tab)
+                    append(.detail, "→ \(err.code.hint)", to: tab)
                 } else {
-                    append(.success, "Groq accepted the key.")
+                    append(.success, "Groq accepted the key.", to: tab)
                     startIfPossible()
                 }
             }
         } catch {
-            append(.error, "Could not save the key: \(error.localizedDescription)")
+            append(.error, "Could not save the key: \(error.localizedDescription)", to: tab)
         }
     }
 
-    func removeKey() {
+    func removeKey(tab: AppTab = .subtitles) {
         APIKeyStore.delete()
         apiKey = nil
-        append(.info, "API key removed.")
+        append(.info, "API key removed.", to: tab)
     }
 
     // MARK: Running

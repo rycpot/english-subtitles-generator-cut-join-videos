@@ -27,6 +27,10 @@ public enum ErrorCode: String, CaseIterable {
     case mediaUnreadable = "E402"
     case cutFailed = "E403"
     case joinFailed = "E404"
+    // 5xx: Extract
+    case extractFailed = "E501"
+    case emptySubtitles = "E502"
+    case nothingTranslated = "E503"
     // 9xx: other
     case cancelled = "E900"
     case unexpected = "E999"
@@ -53,6 +57,9 @@ public enum ErrorCode: String, CaseIterable {
         case .mediaUnreadable: return "Cannot read the video"
         case .cutFailed: return "Cutting failed"
         case .joinFailed: return "Joining failed"
+        case .extractFailed: return "Could not extract the subtitles"
+        case .emptySubtitles: return "The subtitle track is empty"
+        case .nothingTranslated: return "Nothing was translated"
         case .cancelled: return "Cancelled"
         case .unexpected: return "Unexpected error"
         }
@@ -79,7 +86,7 @@ public enum ErrorCode: String, CaseIterable {
         case .badRequest:
             return "See Groq's message in the log above."
         case .rateLimitExhausted:
-            return "The free tier allows about 8 hours of audio per day. Drop the same file again later: finished parts are remembered and skipped."
+            return "Groq's free daily allowance is used up. Start the same job again later: finished parts are remembered and skipped."
         case .serverError:
             return "Groq is having trouble. Try again later; finished parts are remembered."
         case .networkError:
@@ -96,6 +103,12 @@ public enum ErrorCode: String, CaseIterable {
             return "The file may be damaged, or it has no video track. Check that it plays in VLC."
         case .cutFailed, .joinFailed:
             return "See the ffmpeg lines above in the log. Check there is enough free disk space (about twice the size of the result)."
+        case .extractFailed:
+            return "See the ffmpeg lines above in the log. The file may be damaged; check that the subtitles show in VLC."
+        case .emptySubtitles:
+            return "This track has no lines of text. Pick another subtitle track."
+        case .nothingTranslated:
+            return "Groq returned no usable English lines. Try again; report it with the log if it repeats."
         case .cancelled:
             return "Stopped by you. Finished parts are remembered."
         case .unexpected:

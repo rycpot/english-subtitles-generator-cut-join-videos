@@ -311,6 +311,24 @@ enum SelfTest {
                     if fams != ["Courier New"] { failures += 1 }
                 }
 
+                // 12. Embedded subtitles: English is suggested, and every text track
+                //     comes out as .srt with its times.
+                let film = folder.appendingPathComponent("subs.mkv")
+                let ps = try await tools.probe(film)
+                let suggestOK = ps.subtitles.count == 3 && ps.suggestedSubtitle?.isEnglish == true
+                print(suggestOK ? "PASS subtitle tracks listed, English suggested"
+                                : "FAIL subtitle tracks: \(ps.subtitles.map(\.subtitleLabel))")
+                if !suggestOK { failures += 1 }
+                for (i, stream) in ps.subtitles.enumerated() {
+                    let srt = out.appendingPathComponent("film.\(stream.subtitleSuffix(number: i + 1)).srt")
+                    let cues = try await tools.extractSubtitle(film, probe: ps, stream: stream, to: srt)
+                    let saved = SRTFile.parse(try String(contentsOf: srt, encoding: .utf8))
+                    let ok = cues.count == 2 && saved == cues && abs(cues[0].start - 21) < 0.05
+                        && abs(cues[1].end - 42) < 0.05 && !cues.contains { $0.text.contains("<font") }
+                    print("\(ok ? "PASS" : "FAIL") extracted \(srt.lastPathComponent) (\(stream.subtitleLabel)): \(cues.map(\.text))")
+                    if !ok { failures += 1 }
+                }
+
                 // The quick cut must not have fallen back to full re-encoding anywhere.
                 let fell = fallbacks.count
                 print(fell == 0 ? "PASS quick cut used throughout" : "FAIL quick cut fell back \(fell) time(s)")

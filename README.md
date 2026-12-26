@@ -6,7 +6,7 @@
 
 # English Subtitles Generator, Cut & Join Videos
 
-Three tools for movies on your Mac, in one small app: **English subtitles** for foreign-language films, a frame-exact **Cutter/Splitter**, and a **Joiner**. They're described below, subtitles first.
+Tools for movies on your Mac, in one small app: **English subtitles** for foreign-language films, **Extract** for subtitles already inside a video, a frame-exact **Cutter/Splitter**, and a **Joiner**. They're described below, subtitles first.
 
 A small macOS app: **drop a foreign-language movie (.mp4, .mkv, …) on it and get English subtitles** (`Movie.srt`) saved next to the movie. VLC picks them up automatically. If a `Movie.srt` already exists, it is kept as `Movie.srt.bak`.
 
@@ -38,6 +38,17 @@ As published by Groq when this was written; they may change:
 | File size | 25 MB | The app's parts are under 0.3 MB. |
 | Requests per minute | 20 | The app sends at most one request every 3.1 s to stay under this; it sets the ~15 min per 2-hour film. |
 | Requests per day | 2,000 | About 250 requests per 2-hour film, so the audio limit above is reached first. |
+
+## Extract: subtitles already inside the video
+
+Many .mkv and .mp4 files carry their own subtitles. The **Extract** tab saves them as an `.srt` file and can then translate them. When a film has such a track, this is faster than the Subtitles tab and follows the original timing exactly.
+
+1. **Extract:** drop a video. The tab lists its subtitle tracks with language, title and format; pick one (English is preselected if there is one) and click **Extract**. It is saved next to the video as `Movie.<language>.srt`, e.g. `Movie.ger.srt`. SRT tracks are copied unchanged; ASS, WebVTT and MP4 text are converted without their fonts and colours.
+2. **Translate to English** (optional): the lines go to Groq's `openai/gpt-oss-120b` model with your saved key, in batches of up to 50 with the preceding lines as context, and come back as `Movie.en.srt` with the same timing. Only the subtitle text and language are sent.
+
+- Existing files are never overwritten; a second one is named `Movie.en (2).srt`.
+- **Picture subtitles** (PGS from Blu-rays, VobSub from DVDs, DVB) contain no text, so they are listed but can't be extracted.
+- Groq's free tier limits tokens per minute and per day, so the app waits and continues by itself. If the daily limit runs out, click **Translate to English** again later: finished lines are remembered.
 
 ## Cutter and Joiner
 
@@ -104,7 +115,7 @@ A 3-hour film is about 390 parts. The first 2 hours of audio go through at full 
 - The centre-channel "dialogue focus" option.
 - **Clear Saved Progress**, which deletes the remembered parts of unfinished jobs.
 
-Each tab (Subtitles, Cutter, Joiner) has its own log at the bottom of the window, with **Copy Log** and **Clear Log** buttons (clearing only empties the window; the files are kept). The logs are also written to `~/Library/Logs/EnglishSubtitleMaker/` as `Subtitles.log`, `Cutter.log` and `Joiner.log` (**Open Log Folder** button).
+Each tab has its own log at the bottom of the window, with **Copy Log** and **Clear Log** buttons (clearing only empties the window; the files are kept). The logs are also written to `~/Library/Logs/EnglishSubtitleMaker/` as `Subtitles.log`, `Extract.log`, `Cutter.log` and so on (**Open Log Folder** button).
 
 ## Error codes
 
@@ -120,7 +131,7 @@ Each tab (Subtitles, Cutter, Joiner) has its own log at the bottom of the window
 | E203 | Access refused by Groq | Your account or network can't use the model. |
 | E204 | Part too large | Shouldn't happen; please report it with the log. |
 | E205 | Request rejected | See Groq's message in the log. |
-| E206 | Daily free limit used up | Groq asked for a wait of more than an hour, which means the daily limit (about 8 hours of audio) is reached. Drop the file again later: finished parts are kept. |
+| E206 | Daily free limit used up | Groq asked for a wait of more than an hour, which means the daily limit (about 8 hours of audio, or the text model's daily tokens) is reached. Start the same job again later: finished parts are kept. |
 | E207 | Groq server error | Retried 4 times automatically; try again later. |
 | E208 | Network problem | Retried 4 times automatically; check your connection and drop the file again. |
 | E209 | Unexpected reply | Try again; report it with the log if it repeats. |
@@ -130,6 +141,9 @@ Each tab (Subtitles, Cutter, Joiner) has its own log at the bottom of the window
 | E402 | Cannot read the video | The file may be damaged or has no video track. |
 | E403 | Cutting failed | See the ffmpeg lines in the log; check free disk space. |
 | E404 | Joining failed | See the ffmpeg lines in the log; check free disk space. |
+| E501 | Subtitle extraction failed | See the ffmpeg lines in the log; check that the subtitles show in VLC. |
+| E502 | Subtitle track is empty | Pick another subtitle track. |
+| E503 | Nothing was translated | Try again; report it with the log if it repeats. |
 | E900 | Cancelled | You stopped the job. Finished parts are kept. |
 | E999 | Unexpected error | Please report it with the log. |
 

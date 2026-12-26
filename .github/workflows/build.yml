@@ -141,6 +141,13 @@ jobs:
           arch -x86_64 "$FF" -hide_banner -loglevel error -y -f lavfi -i "testsrc2=s=1916x800:r=24000/1001:d=30" \
             -f lavfi -i "sine=f=500:d=30" -c:v libx265 -preset ultrafast -pix_fmt yuv420p \
             -x265-params keyint=48:log-level=error -tag:v hvc1 -c:a aac "$T/hevc8.mp4"
+          # Three subtitle tracks: German SRT (default), French ASS with styling, English SRT.
+          printf "1\n00:00:21,000 --> 00:00:23,000\nGrüß Gott\n\n2\n00:00:40,000 --> 00:00:42,000\nWelt\n" > "$T/de.srt"
+          printf "1\n00:00:21,000 --> 00:00:23,000\n<font color=\"#ff0000\"><i>Ça va ?</i></font>\n\n2\n00:00:40,000 --> 00:00:42,000\nMonde\n" > "$T/fr.srt"
+          arch -x86_64 "$FF" -hide_banner -loglevel error -y -i "$T/fr.srt" "$T/fr.ass"
+          arch -x86_64 "$FF" -hide_banner -loglevel error -y -i "$T/src.mkv" -i "$T/de.srt" -i "$T/fr.ass" -i "$T/s.srt" \
+            -map 0:v -map 0:a:0 -map 1 -map 2 -map 3 -c copy -metadata:s:s:0 language=ger -metadata:s:s:1 language=fre \
+            -metadata:s:s:2 language=eng -disposition:s:0 default "$T/subs.mkv"
           # A 4:3 picture for the Merge test.
           arch -x86_64 "$FF" -hide_banner -loglevel error -y -f lavfi -i "testsrc2=s=1600x1200" -frames:v 1 "$T/photo.png"
           arch -x86_64 "$APP/Contents/MacOS/EnglishSubtitleMaker" --selftest-tools "$T" | tee tools.log

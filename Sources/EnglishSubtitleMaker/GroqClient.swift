@@ -101,6 +101,25 @@ struct GroqClient {
         }
     }
 
+    // MARK: Text
+
+    /// Sends one batch of subtitle lines to the chat model and returns its raw reply.
+    func translateText(_ body: Data) async throws -> Data {
+        var req = URLRequest(url: Groq.chatURL)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        do {
+            return try await send(req, body: body)
+        } catch let error as GroqHTTPError {
+            // Too many tokens at once, or a reply that didn't fit the JSON format.
+            if error.status == 413 || (error.status == 400 && error.message.lowercased().contains("generate")) {
+                log(.detail, "Groq could not handle this batch (\(error.message.prefix(200))); trying it in smaller pieces.")
+                throw SubtitleTranslation.BatchRejected(error.message)
+            }
+            throw SubtitleError(.badRequest, error.message)
+        }
+    }
+
     // MARK: Transport
 
     /// Sends a request, retrying rate limits, server errors and network drops.

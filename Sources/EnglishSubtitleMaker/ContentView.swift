@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 enum AppTab: String, CaseIterable, Identifiable {
     case subtitles = "Subtitles"
+    case extract = "Extract"
     case cutter = "Cutter"
     case joiner = "Joiner"
     case merge = "Merge"
@@ -13,6 +14,7 @@ enum AppTab: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .subtitles: return "captions.bubble"
+        case .extract: return "text.badge.plus"
         case .cutter: return "scissors"
         case .joiner: return "rectangle.stack.badge.plus"
         case .merge: return "photo.on.rectangle.angled"
@@ -23,6 +25,7 @@ enum AppTab: String, CaseIterable, Identifiable {
 @MainActor
 struct ContentView: View {
     @EnvironmentObject var queue: JobQueue
+    @StateObject private var extractor = ExtractorModel()
     @StateObject private var cutter = CutterModel()
     @StateObject private var joiner = JoinerModel()
     @StateObject private var merge = MergeModel()
@@ -32,7 +35,7 @@ struct ContentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Header()
-            TabBar(selection: $tab, busy: [.subtitles: queue.isRunning, .cutter: cutter.isRunning, .joiner: joiner.isRunning,
+            TabBar(selection: $tab, busy: [.subtitles: queue.isRunning, .extract: extractor.isRunning, .cutter: cutter.isRunning, .joiner: joiner.isRunning,
                                             .merge: merge.isRunning])
             switch tab {
             case .subtitles:
@@ -40,6 +43,8 @@ struct ContentView: View {
                 dropZone
                 if !queue.jobs.isEmpty { jobList }
                 progressSection
+            case .extract:
+                ExtractorView(model: extractor)
             case .cutter:
                 CutterView(model: cutter) { url, folder, base in
                     merge.setAudio(url, folder: folder, base: base)
@@ -199,7 +204,7 @@ struct Header: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("English Subtitles Generator, Cut & Join Videos")
                     .font(.system(size: 16, weight: .bold))
-                Text("Subtitles · Cutter · Joiner")
+                Text("Subtitles · Extract · Cutter · Joiner · Merge")
                     .font(.system(size: 11))
                     .foregroundColor(Theme.textFaint)
             }
@@ -270,6 +275,8 @@ struct JobRow: View {
 
 struct APIKeyBar: View {
     @EnvironmentObject var queue: JobQueue
+    /// The tab it is shown in, whose log gets the messages.
+    var tab: AppTab = .subtitles
     @State private var draft = ""
     @State private var editing = false
 
@@ -284,7 +291,7 @@ struct APIKeyBar: View {
                         .foregroundColor(Theme.textFaint)
                     Spacer()
                     Button("Change") { editing = true }.buttonStyle(.pillSmall)
-                    Button("Remove") { queue.removeKey() }.buttonStyle(.pillSmall)
+                    Button("Remove") { queue.removeKey(tab: tab) }.buttonStyle(.pillSmall)
                 } else {
                     SecureField("Paste your free Groq API key (starts with gsk_)", text: $draft, onCommit: save)
                         .textFieldStyle(.plain)
@@ -308,7 +315,7 @@ struct APIKeyBar: View {
     }
 
     private func save() {
-        queue.saveKey(draft)
+        queue.saveKey(draft, tab: tab)
         draft = ""
         editing = false
     }
