@@ -36,12 +36,13 @@ final class JobQueue: ObservableObject {
     static let shared = JobQueue()
 
     @Published var jobs: [Job] = []
-    /// A separate log for each tab (Subtitles, Cutter, Joiner).
+    /// A separate log for each tab.
     @Published private(set) var logs: [AppTab: [LogLine]] = [:]
     @Published var progress: Double = 0
     @Published var step: String = "Drop a video file to start."
     @Published private(set) var isRunning = false
-    @Published var apiKey: String? = APIKeyStore.load()
+    @Published var apiKey: String? = APIKeyStore.load(.groq)
+    @Published var geminiKey: String? = APIKeyStore.load(.gemini)
     @Published private(set) var trackRequest: TrackRequest?
     private var trackContinuation: CheckedContinuation<AudioStream?, Never>?
 
@@ -59,7 +60,7 @@ final class JobQueue: ObservableObject {
     }()
     private var logFiles: [AppTab: FileHandle] = [:]
 
-    /// ~/Library/Logs/EnglishSubtitleMaker/Subtitles.log, Cutter.log, Joiner.log
+    /// ~/Library/Logs/EnglishSubtitleMaker/Subtitles.log, Extract.log, Cutter.log, …
     private func logFile(_ tab: AppTab) -> FileHandle? {
         if let handle = logFiles[tab] { return handle }
         let fm = FileManager.default
@@ -106,41 +107,46 @@ final class JobQueue: ObservableObject {
 
     // MARK: API key
 
-    func saveKey(_ key: String) {
+    /// `tab`: whose log shows the result of the check.
+    func key(_ service: KeyedService) -> String? { service == .groq ? apiKey : geminiKey }
+
+    func saveKey(_ key: String, for service: KeyedService, tab: AppTab = .subtitles) {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         do {
-            try APIKeyStore.save(trimmed)
-            apiKey = trimmed
-            append(.info, "API key saved. Checking it with Groq…")
-            if !trimmed.hasPrefix("gsk_") {
-                append(.warning, "Groq keys normally start with \"gsk_\". Double-check you copied the whole key.")
+            try APIKeyStore.save(trimmed, for: service)
+            if service == .groq { apiKey = trimmed } else { geminiKey = trimmed }
+            append(.info, "API key saved. Checking it with \(service == .groq ? "Groq" : "Google")…", to: tab)
+            if service == .groq, !trimmed.hasPrefix("gsk_") {
+                append(.warning, "Groq keys normally start with \"gsk_\". Double-check you copied the whole key.", to: tab)
             }
             Task {
-                if let err = await GroqClient(apiKey: trimmed, log: { _, _ in }).verifyKey() {
-                    append(.error, err.description)
-                    append(.detail, "→ \(err.code.hint)")
+                let problem = service == .groq ? await GroqClient(apiKey: trimmed, log: { _, _ in }).verifyKey()
+                                               : await GeminiClient(apiKey: trimmed, log: { _, _ in }).verifyKey()
+                if let err = problem {
+                    append(.error, err.description, to: tab)
+                    append(.detail, "→ \(err.code.hint)", to: tab)
                 } else {
-                    append(.success, "Groq accepted the key.")
+                    append(.success, "\(service == .groq ? "Groq" : "Google") accepted the key.", to: tab)
                     startIfPossible()
                 }
             }
         } catch {
-            append(.error, "Could not save the key: \(error.localizedDescription)")
+            append(.error, "Could not save the key: \(error.localizedDescription)", to: tab)
         }
     }
 
-    func removeKey() {
-        APIKeyStore.delete()
-        apiKey = nil
-        append(.info, "API key removed.")
+    func removeKey(_ service: KeyedService, tab: AppTab = .subtitles) {
+        APIKeyStore.delete(service)
+        if service == .groq { apiKey = nil } else { geminiKey = nil }
+        append(.info, "\(service.name) API key removed.", to: tab)
     }
 
     // MARK: Running
 
     func startIfPossible() {
         guard !isRunning, jobs.contains(where: { $0.status == .waiting }) else { return }
-        guard apiKey != nil else {
+        guard key(PipelineSettings.current().service == .gemini ? .gemini : .groq) != nil else {
             append(.error, "\(ErrorCode.apiKeyMissing.rawValue) \(ErrorCode.apiKeyMissing.title)")
             append(.detail, "→ \(ErrorCode.apiKeyMissing.hint) Files will start once the key is saved.")
             return
@@ -199,7 +205,7 @@ final class JobQueue: ObservableObject {
         }
         let started = Date()
         let pipeline = Pipeline(
-            input: url, ffmpeg: ffmpeg, settings: .current(), apiKey: apiKey,
+            input: url, ffmpeg: ffmpeg, settings: .current(), groqKey: apiKey, geminiKey: geminiKey,
             log: { level, text in Task { @MainActor in JobQueue.shared.append(level, text) } },
             progress: { value, step in Task { @MainActor in JobQueue.shared.setProgress(value, step) } },
             chooseTrack: { streams, suggested in

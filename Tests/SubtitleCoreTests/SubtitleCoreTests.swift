@@ -636,3 +636,222 @@ final class HexColorTests: XCTestCase {
         XCTAssertNil(HexColor.parse("GGGGGG"))
     }
 }
+
+final class EmbeddedSubtitleTests: XCTestCase {
+    private func probe(_ streams: String) throws -> ProbeResult {
+        try ProbeResult.decode(Data(#"{"streams":[\#(streams)],"format":{"duration":"60"}}"#.utf8))
+    }
+
+    func testTrackLabelsAndSuggestion() throws {
+        let p = try probe("""
+            {"index":2,"codec_type":"subtitle","codec_name":"subrip","disposition":{"default":1},"tags":{"language":"ger","title":"Full"}},
+            {"index":3,"codec_type":"subtitle","codec_name":"subrip","disposition":{"forced":1},"tags":{"language":"eng"}},
+            {"index":4,"codec_type":"subtitle","codec_name":"hdmv_pgs_subtitle","tags":{"language":"eng"}},
+            {"index":5,"codec_type":"subtitle","codec_name":"ass"}
+            """)
+        XCTAssertEqual(p.subtitles[0].subtitleLabel, "German · Full · SRT · default")
+        XCTAssertEqual(p.subtitles.map(\.isTextSubtitle), [true, true, false, true])
+        XCTAssertEqual(p.suggestedSubtitle?.index, 2, "neither a forced nor a picture track is suggested")
+        XCTAssertEqual(p.subtitles[0].subtitleSuffix(number: 1), "ger")
+        XCTAssertEqual(p.subtitles[1].subtitleSuffix(number: 2), "eng.forced")
+        XCTAssertEqual(p.subtitles[3].subtitleSuffix(number: 4), "track 4")
+    }
+
+    func testParseAndWriteSRT() {
+        let text = "\u{FEFF}1\r\n00:00:01,000 --> 00:00:02,500\r\n<i>Hallo</i>\r\nWelt\r\n\r\n2\r\n00:01:00,000 --> 00:01:01,000 X1:10\r\n1984\r\n\r\n3\r\n00:01:02,000 --> 00:01:03,000\r\n42\r\n"
+        let cues = SRTFile.parse(text)
+        XCTAssertEqual(cues, [Cue(start: 1, end: 2.5, text: "<i>Hallo</i>\nWelt"),
+                              Cue(start: 60, end: 61, text: "1984"), Cue(start: 62, end: 63, text: "42")])
+        XCTAssertEqual(SRTFile.parse(SRTFile.text(from: cues)), cues)
+    }
+
+    func testStylingRemoved() {
+        let cues = ["<font size=\"20\"><i>Hallo</i></font>", "<font face=\"Impact\"><b>{\\an8}m 0 0 l 100 0 100 100</b></font>"]
+            .map { Cue(start: 0, end: 1, text: $0) }
+        XCTAssertEqual(SRTFile.withoutStyling(cues).map(\.text), ["<i>Hallo</i>"])
+    }
+}
+
+final class SubtitleTranslationTests: XCTestCase {
+    /// The lines a request asks for.
+    private func asked(_ body: Data) throws -> [TranslationLine] {
+        struct Input: Decodable { let lines: [TranslationLine] }
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let messages = try XCTUnwrap(json["messages"] as? [[String: String]])
+        return try JSONDecoder().decode(Input.self, from: Data(XCTUnwrap(messages[1]["content"]).utf8)).lines
+    }
+
+    private func reply(_ lines: [TranslationLine]) throws -> Data {
+        let content = String(decoding: try JSONEncoder().encode(["lines": lines]), as: UTF8.self)
+        return try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": content]]]])
+    }
+
+    private func english(_ lines: [TranslationLine]) -> [TranslationLine] {
+        lines.map { TranslationLine(id: $0.id, text: "english \($0.id)") }
+    }
+
+    func testLinesAndApply() {
+        let cues = ["{\\an8}<i>Hallo\nWelt</i>", "♪", "- Ja?\n- Nein."].map { Cue(start: 1, end: 2, text: $0) }
+        let lines = SubtitleTranslation.lines(from: cues)
+        XCTAssertEqual(lines, [TranslationLine(id: 0, text: "Hallo Welt"), TranslationLine(id: 2, text: "- Ja?\n- Nein.")])
+        let out = SubtitleTranslation.apply([0: "Hello world", 2: "- Yes?\n- No."], to: cues)
+        XCTAssertEqual(out.map(\.text), ["{\\an8}<i>Hello world</i>", "♪", "- Yes?\n- No."])
+        XCTAssertEqual(out[0].start, 1)
+    }
+
+    func testRowsAreJoinedPerSubtitle() {
+        let lines = [TranslationLine(id: 0, text: "Hallo"), TranslationLine(id: 2, text: "- Ja?\n- Nein."),
+                     TranslationLine(id: 3, text: "- Eins\n- Zwei"), TranslationLine(id: 4, text: "こんにちは")]
+        let rows = SubtitleTranslation.rows(lines)
+        XCTAssertEqual(rows.map(\.id), [0, 2, 2, 3, 3, 4])
+        XCTAssertEqual(SubtitleTranslation.joinRows(rows, ["Hello", "Yes?", "- No.", "One", nil, nil]),
+                       [0: "Hello", 2: "- Yes?\n- No.", 3: "- One\n- Zwei"])
+    }
+
+    func testUnchangedOrForeignTextIsNotATranslation() {
+        XCTAssertEqual(SubtitleTranslation.usable(" No. ", for: "- Non."), "No.")
+        XCTAssertNil(SubtitleTranslation.usable("Non.", for: "- Non."))
+        XCTAssertNil(SubtitleTranslation.usable("Willa!", for: "Willa !"))
+        XCTAssertNil(SubtitleTranslation.usable("こんにちは", for: "こんにちは。"))
+        XCTAssertNil(SubtitleTranslation.usable(nil, for: "Non."))
+        XCTAssertEqual(SubtitleTranslation.usableRows("- What?\n- Non.", for: "- Quoi ?\n- Non."), ["- What?", nil])
+        XCTAssertEqual(SubtitleTranslation.usableRows("- What? - No.", for: "- Quoi ?\n- Non."), [nil, nil])
+        XCTAssertEqual(SubtitleTranslation.spoken("- Non."), "Non.")
+        XCTAssertEqual(SubtitleTranslation.spoken("-5 degrés"), "-5 degrés")
+    }
+
+    func testOddLayoutIsTidiedBeforeTranslating() {
+        func text(_ s: String) -> String? { SubtitleTranslation.lines(from: [Cue(start: 0, end: 1, text: s)]).first?.text }
+        XCTAssertEqual(text("Commandant\n."), "Commandant.")
+        XCTAssertEqual(text("- C'est à vous ?\n- Non\n."), "- C'est à vous ?\n- Non.")
+        XCTAssertEqual(text("- Des Briseurs.\n-\nHum."), "- Des Briseurs.\n- Hum.")
+        XCTAssertEqual(text("- Oui, mais\nje reste.\n- Non !"), "- Oui, mais je reste.\n- Non !")
+        XCTAssertEqual(text("Et puis\n... rien"), "Et puis ... rien")
+    }
+
+    // MARK: Gemini
+
+    private let geminiReply = Data("""
+        {"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[
+          {"audioTranscription":{"text":"¿Vienes? No, gracias.","languageCode":"es-ES","words":[
+            {"word":"Vienes","startOffset":"1.200s","endOffset":"1.600s"},
+            {"word":"No","startOffset":"2.500s","endOffset":"2.700s"},
+            {"word":"gracias","startOffset":"2.800s","endOffset":"9s"}]}},
+          {"text":"Bueno","audioTranscription":{"languageCode":"en-US","words":[{"word":"Bueno","startOffset":"12s","endOffset":"12.500s"}]}}
+        ]}}],"usageMetadata":{"promptTokenCount":750}}
+        """.utf8)
+
+    func testGeminiReplyKeepsPunctuationAndTimes() throws {
+        let reply = try XCTUnwrap(Gemini.parse(geminiReply))
+        XCTAssertEqual(reply.words.map(\.text), [" ¿Vienes? ", "No, ", "gracias.", " Bueno"])
+        XCTAssertEqual(reply.words.map(\.start), [1.2, 2.5, 2.8, 12])
+        XCTAssertEqual(reply.words[2].end, 4.8, accuracy: 0.001)   // the pause after it is cut off
+        XCTAssertEqual(reply.languages, ["es-ES": 15, "en-US": 5])
+        XCTAssertNil(reply.problem)
+        XCTAssertEqual(Gemini.cues(from: reply.words).map(\.text), ["¿Vienes?", "No, gracias.", "Bueno"])
+        XCTAssertEqual(Gemini.language(of: [reply]).code, "es-ES")
+        XCTAssertTrue(Gemini.language(of: [Gemini.Transcript(words: [], languages: ["en-GB": 990, "fr-FR": 10])]).english)
+    }
+
+    func testGeminiProblems() {
+        XCTAssertNil(Gemini.parse(Data("<html>".utf8)))
+        // Text without any times can't become subtitles; silence is fine.
+        XCTAssertNil(Gemini.parse(Data(#"{"candidates":[{"content":{"parts":[{"text":"Hola"}]}}]}"#.utf8)))
+        XCTAssertEqual(Gemini.parse(Data(#"{"candidates":[{"finishReason":"STOP"}]}"#.utf8))?.words, [])
+        XCTAssertEqual(Gemini.parse(Data(#"{"candidates":[{"finishReason":"MAX_TOKENS"}]}"#.utf8))?.problem, "MAX_TOKENS")
+        XCTAssertEqual(Gemini.parse(Data(#"{"promptFeedback":{"blockReason":"OTHER"}}"#.utf8))?.problem, "OTHER")
+        let minute = Gemini.failure(from: Data(#"{"error":{"code":429,"message":"Slow down","details":[{"violations":[{"quotaId":"GenerateContentInputTokensPerModelPerMinute-FreeTier"}]},{"retryDelay":"34s"}]}}"#.utf8))
+        XCTAssertEqual(minute, Gemini.Failure(message: "Slow down", retryAfter: 34, isDaily: false, isBadKey: false))
+        XCTAssertTrue(Gemini.failure(from: Data(#"{"error":{"message":"x","details":[{"violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}"#.utf8)).isDaily)
+        XCTAssertTrue(Gemini.failure(from: Data(#"{"error":{"message":"x","details":[{"reason":"API_KEY_INVALID"}]}}"#.utf8)).isBadKey)
+    }
+
+    func testGeminiWordsMissingFromTheTextStillWork() {
+        XCTAssertEqual(Gemini.split("Hello there", at: ["Hi", "there"]), [" Hi", " there"])
+        XCTAssertEqual(Gemini.split("", at: []), [])
+    }
+
+    func testGeminiCuesBreakLongSpeech() {
+        // 40 words without a pause, a comma after every seventh.
+        let words = (0..<40).map { i in
+            TimedWord(text: i % 7 == 6 ? " word\(i)," : " word\(i)", start: Double(i) * 0.4, end: Double(i) * 0.4 + 0.35)
+        }
+        let cues = Gemini.cues(from: words)
+        XCTAssertEqual(cues.map(\.text).joined(separator: " "), words.map(\.text).joined().trimmingCharacters(in: .whitespaces))
+        XCTAssertTrue(cues.allSatisfy { $0.end - $0.start <= 6.6 && $0.text.count <= 84 })
+        XCTAssertTrue(cues[0].text.hasSuffix(","))
+        // "Mr." doesn't end a sentence; music notes in brackets are dropped.
+        let title = [TimedWord(text: " Good evening", start: 0, end: 1), TimedWord(text: " Mr.", start: 1.1, end: 1.5), TimedWord(text: " Smith.", start: 1.8, end: 2.2),
+                     TimedWord(text: " [Music]", start: 5, end: 6)]
+        XCTAssertEqual(Gemini.cues(from: title).map(\.text), ["Good evening Mr. Smith."])
+    }
+
+    func testPacerWaitsUntilTheNextRequestFits() {
+        let pacer = TokenPacer(maxReply: 4000)
+        let now = Date()
+        XCTAssertEqual(pacer.delay(bytes: 4000, now: now), 0)
+        // 1,000 bytes were 500 tokens; the limit refills 100 tokens a second.
+        pacer.update(limit: "6000", remaining: "2000", reply: Data(#"{"usage":{"prompt_tokens":500}}"#.utf8), bytes: 1000, now: now)
+        XCTAssertEqual(pacer.delay(bytes: 2000, now: now), 30, accuracy: 0.01)
+        XCTAssertEqual(pacer.delay(bytes: 2000, now: now.addingTimeInterval(10)), 20, accuracy: 0.01)
+        XCTAssertEqual(pacer.delay(bytes: 2000, now: now.addingTimeInterval(60)), 0)
+        // Bigger than the whole limit: waits for a full allowance, not forever.
+        XCTAssertEqual(pacer.delay(bytes: 100_000, now: now), 40, accuracy: 0.01)
+        pacer.update(limit: nil, remaining: nil, reply: Data(), bytes: 1, now: now)
+        XCTAssertEqual(pacer.delay(bytes: 2000, now: now), 30, accuracy: 0.01)
+    }
+
+    func testGoogleLanguageCodes() {
+        XCTAssertEqual(["fre", "fra", "fr", "ger", "jpn", "chi", "nob", "pt-BR"].map(LanguageTag.google),
+                       ["fr", "fr", "fr", "de", "ja", "zh-CN", "no", "pt"])
+        XCTAssertEqual([nil, "und", "", "eng", "x'y"].map(LanguageTag.google), [nil, nil, nil, nil, nil])
+    }
+
+    func testBatchesRespectLimits() {
+        let short = (0..<120).map { TranslationLine(id: $0, text: "abc") }
+        XCTAssertEqual(SubtitleTranslation.batches(short).map(\.count), [50, 50, 20])
+        let long = (0..<4).map { TranslationLine(id: $0, text: String(repeating: "あ", count: 1000)) }
+        XCTAssertEqual(SubtitleTranslation.batches(long).map(\.count), [1, 1, 1, 1])
+    }
+
+    func testSkippedAndUntranslatedLinesAreAskedAgain() async throws {
+        let lines = (0..<4).map { TranslationLine(id: $0, text: "zeile \($0)") }
+        var requests: [[Int]] = []
+        let result = try await SubtitleTranslation.translate(lines, language: "German", progress: { _ in }, send: { body in
+            let batch = try self.asked(body)
+            requests.append(batch.map(\.id))
+            var answer = self.english(batch)
+            if requests.count == 1 {
+                answer.remove(at: 1)
+                answer[1].text = "こんにちは"
+            }
+            return try self.reply(answer)
+        })
+        XCTAssertEqual(requests, [[0, 1, 2, 3], [1, 2]])
+        XCTAssertEqual(result.count, 4)
+    }
+
+    func testRejectedBatchIsHalvedAndFinishedLinesAreSkipped() async throws {
+        let lines = (0..<5).map { TranslationLine(id: $0, text: "zeile \($0)") }
+        var sizes: [Int] = []
+        let result = try await SubtitleTranslation.translate(lines, language: nil, done: [0: "kept"], progress: { _ in }, send: { body in
+            let batch = try self.asked(body)
+            sizes.append(batch.count)
+            if batch.count > 2 { throw SubtitleTranslation.BatchRejected("too large") }
+            return try self.reply(self.english(batch))
+        })
+        XCTAssertEqual(sizes, [4, 2, 2])
+        XCTAssertEqual(result[0], "kept")
+        XCTAssertEqual(result.count, 5)
+    }
+
+    func testOtherErrorsStopTheJob() async {
+        do {
+            _ = try await SubtitleTranslation.translate([TranslationLine(id: 0, text: "eins")], language: nil,
+                                                        progress: { _ in }, send: { _ in throw SubtitleError(.apiKeyInvalid) })
+            XCTFail("expected an error")
+        } catch {
+            XCTAssertEqual((error as? SubtitleError)?.code, .apiKeyInvalid)
+        }
+    }
+}

@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -31,15 +31,20 @@ jobs:
       - name: Rosetta (to run the Intel build on this Apple Silicon runner)
         run: softwareupdate --install-rosetta --agree-to-license || true
 
-      - name: Download static ffmpeg for Intel Macs (evermeet.cx)
+      # evermeet.cx, where these static Intel builds came from, no longer serves
+      # them (HTTP 410), so the ones bundled in release v1.7.6 are reused.
+      - name: Get static ffmpeg for Intel Macs (from release v1.7.6)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FFMPEG_SOURCE_SHA256: cf263b5be878c8c6248a3b37648bf00299677d046727f3a17f9e60847209198c
         run: |
-          curl -fsSL --retry 3 -o ffmpeg.zip "${FFMPEG_URL:-https://evermeet.cx/ffmpeg/getrelease/zip}"
-          unzip -o ffmpeg.zip -d ffmpeg-bin
+          gh release download v1.7.6 --pattern EnglishSubtitlesGenerator-CutJoinVideos-macOS.zip --output ffmpeg-source.zip
+          echo "$FFMPEG_SOURCE_SHA256  ffmpeg-source.zip" | shasum -a 256 -c -
+          mkdir -p ffmpeg-bin
+          unzip -o -j ffmpeg-source.zip "*/Contents/Resources/ffmpeg" "*/Contents/Resources/ffprobe" -d ffmpeg-bin
           file ffmpeg-bin/ffmpeg
           arch -x86_64 ffmpeg-bin/ffmpeg -hide_banner -version | head -1
           arch -x86_64 ffmpeg-bin/ffmpeg -hide_banner -encoders | grep -E "libmp3lame|flac|libx264|libx265"
-          curl -fsSL --retry 3 -o ffprobe.zip "https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip"
-          unzip -o ffprobe.zip -d ffmpeg-bin
           arch -x86_64 ffmpeg-bin/ffprobe -hide_banner -version | head -1
 
       - name: Build app
@@ -79,9 +84,10 @@ jobs:
           plan = json.load(sys.stdin)
           parts = plan["parts"]
           prev = 0.0
+          limit = float(sys.argv[2]) if len(sys.argv) > 2 else 30.1
           for p in parts:
               length = p["end"] - p["start"]
-              assert length <= 30.1, f"part too long: {p}"
+              assert length <= limit, f"part too long: {p}"
               assert abs(p["start"] - prev) < 0.1, f"gap before {p}"
               prev = p["end"]
           duration = plan["duration"]
@@ -91,7 +97,7 @@ jobs:
           print(f"{len(parts)} parts, longest {longest:.2f} s, {silent} silent")
           if len(sys.argv) > 1 and sys.argv[1]:
               assert silent >= int(sys.argv[1]), "expected silent parts"
-          ' "${2:-}"
+          ' "${@:2}"
           }
 
           arch -x86_64 "$BIN" --selftest "$RUNNER_TEMP/test film.mkv" | tee mkv.log
@@ -103,6 +109,12 @@ jobs:
           arch -x86_64 "$BIN" --selftest "$RUNNER_TEMP/short.mp4" | tee mp4.log
           grep -q "^OK$" mp4.log
           check_plan mp4.log 2
+
+          # Gemini gets parts of up to 15 minutes.
+          arch -x86_64 "$BIN" --selftest "$RUNNER_TEMP/test film.mkv" gemini | tee gemini.log
+          grep -q "^OK$" gemini.log
+          grep -q "^2 requests to Gemini" gemini.log
+          check_plan gemini.log "" 900.1
 
           # Unreadable input must fail cleanly with its error code.
           head -c 1000 /dev/urandom > "$RUNNER_TEMP/junk.mkv"
@@ -141,10 +153,26 @@ jobs:
           arch -x86_64 "$FF" -hide_banner -loglevel error -y -f lavfi -i "testsrc2=s=1916x800:r=24000/1001:d=30" \
             -f lavfi -i "sine=f=500:d=30" -c:v libx265 -preset ultrafast -pix_fmt yuv420p \
             -x265-params keyint=48:log-level=error -tag:v hvc1 -c:a aac "$T/hevc8.mp4"
+          # Three subtitle tracks: German SRT (default), French ASS with styling, English SRT.
+          printf "1\n00:00:21,000 --> 00:00:23,000\nGrüß Gott\n\n2\n00:00:40,000 --> 00:00:42,000\nWelt\n" > "$T/de.srt"
+          printf "1\n00:00:21,000 --> 00:00:23,000\n<font color=\"#ff0000\"><i>Ça va ?</i></font>\n\n2\n00:00:40,000 --> 00:00:42,000\nMonde\n" > "$T/fr.srt"
+          arch -x86_64 "$FF" -hide_banner -loglevel error -y -i "$T/fr.srt" "$T/fr.ass"
+          arch -x86_64 "$FF" -hide_banner -loglevel error -y -i "$T/src.mkv" -i "$T/de.srt" -i "$T/fr.ass" -i "$T/s.srt" \
+            -map 0:v -map 0:a:0 -map 1 -map 2 -map 3 -c copy -metadata:s:s:0 language=ger -metadata:s:s:1 language=fre \
+            -metadata:s:s:2 language=eng -disposition:s:0 default "$T/subs.mkv"
           # A 4:3 picture for the Merge test.
           arch -x86_64 "$FF" -hide_banner -loglevel error -y -f lavfi -i "testsrc2=s=1600x1200" -frames:v 1 "$T/photo.png"
           arch -x86_64 "$APP/Contents/MacOS/EnglishSubtitleMaker" --selftest-tools "$T" | tee tools.log
           grep -q "^TOOLS OK$" tools.log
+
+      # Live, so it can fail when Google changes something: reported as a
+      # warning instead of blocking the build.
+      - name: Check the Google translation (live, does not fail the build)
+        timeout-minutes: 3
+        run: |
+          APP="dist/English Subtitles Generator, Cut & Join Videos.app"
+          arch -x86_64 "$APP/Contents/MacOS/EnglishSubtitleMaker" --selftest-google \
+            || echo "::warning::The live Google translation check failed"
 
       - uses: actions/upload-artifact@v4
         with:

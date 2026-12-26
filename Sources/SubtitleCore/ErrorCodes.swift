@@ -9,7 +9,7 @@ public enum ErrorCode: String, CaseIterable {
     case noAudioTrack = "E103"
     case audioExtractFailed = "E104"
     case audioSplitFailed = "E105"
-    // 2xx: Groq
+    // 2xx: Groq and Gemini
     case apiKeyMissing = "E201"
     case apiKeyInvalid = "E202"
     case apiForbidden = "E203"
@@ -27,6 +27,10 @@ public enum ErrorCode: String, CaseIterable {
     case mediaUnreadable = "E402"
     case cutFailed = "E403"
     case joinFailed = "E404"
+    // 5xx: Extract
+    case extractFailed = "E501"
+    case emptySubtitles = "E502"
+    case nothingTranslated = "E503"
     // 9xx: other
     case cancelled = "E900"
     case unexpected = "E999"
@@ -38,21 +42,24 @@ public enum ErrorCode: String, CaseIterable {
         case .noAudioTrack: return "The file has no audio track"
         case .audioExtractFailed: return "Could not extract the audio"
         case .audioSplitFailed: return "Could not split the audio into parts"
-        case .apiKeyMissing: return "No Groq API key"
-        case .apiKeyInvalid: return "Groq rejected the API key"
-        case .apiForbidden: return "Groq refused access"
-        case .fileTooLarge: return "Audio part too large for Groq"
-        case .badRequest: return "Groq rejected the request"
-        case .rateLimitExhausted: return "Groq free limit reached"
-        case .serverError: return "Groq server error"
+        case .apiKeyMissing: return "No API key"
+        case .apiKeyInvalid: return "The API key was rejected"
+        case .apiForbidden: return "Access was refused"
+        case .fileTooLarge: return "Audio part too large"
+        case .badRequest: return "The request was rejected"
+        case .rateLimitExhausted: return "Free limit reached"
+        case .serverError: return "Server error"
         case .networkError: return "Network problem"
-        case .badResponse: return "Unexpected reply from Groq"
+        case .badResponse: return "Unexpected reply"
         case .writeFailed: return "Could not save the .srt file"
         case .noSpeech: return "No speech was found"
         case .ffprobeMissing: return "ffprobe not found"
         case .mediaUnreadable: return "Cannot read the video"
         case .cutFailed: return "Cutting failed"
         case .joinFailed: return "Joining failed"
+        case .extractFailed: return "Could not extract the subtitles"
+        case .emptySubtitles: return "The subtitle track is empty"
+        case .nothingTranslated: return "Nothing was translated"
         case .cancelled: return "Cancelled"
         case .unexpected: return "Unexpected error"
         }
@@ -69,33 +76,39 @@ public enum ErrorCode: String, CaseIterable {
         case .audioExtractFailed, .audioSplitFailed:
             return "The file may be damaged or use an unusual audio codec. See the ffmpeg lines above in the log."
         case .apiKeyMissing:
-            return "Paste your free key from console.groq.com/keys into the box at the top."
+            return "Click \"Get a free key\" at the top, then paste the key into the box."
         case .apiKeyInvalid:
-            return "The key is wrong or was revoked. Create a new one at console.groq.com/keys."
+            return "The key is wrong or was revoked. Click Change next to it and create a new one."
         case .apiForbidden:
-            return "Your Groq account cannot use this model, or access is blocked from your network."
+            return "Your account cannot use this model, or access is blocked from your network."
         case .fileTooLarge:
-            return "Should not happen (parts are under 0.3 MB). Please report it with the log."
+            return "Should not happen (parts are kept small). Please report it with the log."
         case .badRequest:
-            return "See Groq's message in the log above."
+            return "See the service's message in the log above."
         case .rateLimitExhausted:
-            return "The free tier allows about 8 hours of audio per day. Drop the same file again later: finished parts are remembered and skipped."
+            return "The free allowance is used up. Start the same job again later: finished parts are remembered and skipped."
         case .serverError:
-            return "Groq is having trouble. Try again later; finished parts are remembered."
+            return "The service is having trouble. Try again later; finished parts are remembered."
         case .networkError:
             return "Check your internet connection. Finished parts are remembered, so just drop the file again."
         case .badResponse:
-            return "Groq replied with something unexpected. Try again; report it with the log if it repeats."
+            return "The service replied with something unexpected. Try again; report it with the log if it repeats."
         case .writeFailed:
             return "The folder may be read-only, or macOS blocked access (System Preferences → Security & Privacy → Files and Folders)."
         case .noSpeech:
-            return "Groq returned no dialogue. Check that the right audio track was used (see the log)."
+            return "No dialogue came back. Check that the right audio track was used (see the log)."
         case .ffprobeMissing:
             return "The bundled ffprobe is missing. Re-download the app."
         case .mediaUnreadable:
             return "The file may be damaged, or it has no video track. Check that it plays in VLC."
         case .cutFailed, .joinFailed:
             return "See the ffmpeg lines above in the log. Check there is enough free disk space (about twice the size of the result)."
+        case .extractFailed:
+            return "See the ffmpeg lines above in the log. The file may be damaged; check that the subtitles show in VLC."
+        case .emptySubtitles:
+            return "This track has no lines of text. Pick another subtitle track."
+        case .nothingTranslated:
+            return "The service returned no usable English lines. Try again, or choose the other translator."
         case .cancelled:
             return "Stopped by you. Finished parts are remembered."
         case .unexpected:

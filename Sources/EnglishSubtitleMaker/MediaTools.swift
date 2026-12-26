@@ -416,6 +416,33 @@ final class MediaTools {
                       failure: .cutFailed)
     }
 
+    /// Saves one text subtitle track as an .srt file and returns its lines.
+    /// SRT tracks are copied unchanged; other formats are converted, without
+    /// their fonts and colours.
+    func extractSubtitle(_ url: URL, probe: ProbeResult, stream: ProbeStream, to output: URL) async throws -> [Cue] {
+        let work = AppPaths.cache.appendingPathComponent("extract-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: work) }
+        let file = work.appendingPathComponent("track.srt")
+        let isSRT = stream.codecName == "subrip" || stream.codecName == "srt"
+        progress(0.01, "Extracting subtitles…")
+        // Subtitles are spread through the whole file, so all of it is read.
+        try await run(["-hide_banner", "-nostdin", "-y", "-i", url.path, "-map", "0:\(stream.index)",
+                       "-c:s", isSRT ? "copy" : "srt", "-f", "srt", file.path],
+                      failure: .extractFailed,
+                      report: reporter("Extracting subtitles…", from: 0, to: probe.duration, progress: 0.01...0.98))
+        guard let data = try? Data(contentsOf: file) else { throw SubtitleError(.extractFailed, "ffmpeg wrote no file") }
+        var cues = SRTFile.parse(String(decoding: data, as: UTF8.self))
+        if !isSRT { cues = SRTFile.withoutStyling(cues) }
+        guard !cues.isEmpty else { throw SubtitleError(.emptySubtitles) }
+        do {
+            try (isSRT ? data : Data(SRTFile.text(from: cues).utf8)).write(to: output, options: .atomic)
+        } catch {
+            throw SubtitleError(.writeFailed, "\(output.path): \(error.localizedDescription)")
+        }
+        return cues
+    }
+
     /// Moves a piece's start and end onto the first frame at or after them, so
     /// every part of a cut lasts exactly its frames: no timing gap where parts
     /// meet, and the output keeps the source's exact frame rate.

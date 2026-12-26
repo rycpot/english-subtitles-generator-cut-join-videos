@@ -146,6 +146,11 @@ public enum SubtitleBuilder {
         return fixTiming(cues.flatMap(splitLong))
     }
 
+    /// Makes translated cues easy to read: long ones are split, times evened out.
+    public static func polished(_ cues: [Cue]) -> [Cue] {
+        fixTiming(cues.map { Cue(start: $0.start, end: $0.end, text: cleaned($0.text)) }.flatMap(splitLong))
+    }
+
     /// Splits a cue whose text does not fit two lines into several cues,
     /// sharing the time in proportion to text length.
     static func splitLong(_ cue: Cue) -> [Cue] {

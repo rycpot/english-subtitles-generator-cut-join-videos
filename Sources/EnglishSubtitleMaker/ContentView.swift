@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 enum AppTab: String, CaseIterable, Identifiable {
     case subtitles = "Subtitles"
+    case extract = "Extract"
     case cutter = "Cutter"
     case joiner = "Joiner"
     case merge = "Merge"
@@ -13,6 +14,7 @@ enum AppTab: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .subtitles: return "captions.bubble"
+        case .extract: return "text.badge.plus"
         case .cutter: return "scissors"
         case .joiner: return "rectangle.stack.badge.plus"
         case .merge: return "photo.on.rectangle.angled"
@@ -23,23 +25,31 @@ enum AppTab: String, CaseIterable, Identifiable {
 @MainActor
 struct ContentView: View {
     @EnvironmentObject var queue: JobQueue
+    @StateObject private var extractor = ExtractorModel()
     @StateObject private var cutter = CutterModel()
     @StateObject private var joiner = JoinerModel()
     @StateObject private var merge = MergeModel()
     @AppStorage("selectedTab") private var tab: AppTab = .subtitles
+    @AppStorage(PrefKeys.speechService) private var speech: SpeechService = .gemini
+    @AppStorage(PrefKeys.speechTranslator) private var translator: TranslationEngine = .groq
     @State private var isTargeted = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Header()
-            TabBar(selection: $tab, busy: [.subtitles: queue.isRunning, .cutter: cutter.isRunning, .joiner: joiner.isRunning,
+            TabBar(selection: $tab, busy: [.subtitles: queue.isRunning, .extract: extractor.isRunning, .cutter: cutter.isRunning, .joiner: joiner.isRunning,
                                             .merge: merge.isRunning])
             switch tab {
             case .subtitles:
-                APIKeyBar()
+                speechOptions
+                APIKeyBar(service: speech == .gemini ? .gemini : .groq)
+                    .id(speech)
+                if speech == .gemini, translator == .groq, queue.apiKey == nil { APIKeyBar(service: .groq) }
                 dropZone
                 if !queue.jobs.isEmpty { jobList }
                 progressSection
+            case .extract:
+                ExtractorView(model: extractor)
             case .cutter:
                 CutterView(model: cutter) { url, folder, base in
                     merge.setAudio(url, folder: folder, base: base)
@@ -65,6 +75,38 @@ struct ContentView: View {
             if let request = queue.trackRequest {
                 TrackPickerView(request: request).environmentObject(queue)
             }
+        }
+    }
+
+    private var speechOptions: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text("Listen with").font(.system(size: 12))
+                Picker("", selection: $speech) {
+                    ForEach(SpeechService.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .frame(width: 220)
+                if speech == .gemini {
+                    Text("Translate with").font(.system(size: 12)).padding(.leading, 8)
+                    Picker("", selection: $translator) {
+                        ForEach(TranslationEngine.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .frame(width: 220)
+                }
+                Spacer()
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .disabled(queue.isRunning)
+            .onChange(of: speech) { service in
+                // Files may be waiting for a key that this service has.
+                if queue.key(service == .gemini ? .gemini : .groq) != nil { queue.startIfPossible() }
+            }
+            Text(speech == .gemini
+                 ? "Free for several films a day. On the free plan Google may use the audio to improve its products."
+                 : "Groq's free plan now covers only about 45 minutes of film a day; longer films continue the next day.")
+                .font(.system(size: 11))
+                .foregroundColor(Theme.textFaint)
         }
     }
 
@@ -199,7 +241,7 @@ struct Header: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("English Subtitles Generator, Cut & Join Videos")
                     .font(.system(size: 16, weight: .bold))
-                Text("Subtitles · Cutter · Joiner")
+                Text("Subtitles · Extract · Cutter · Joiner · Merge")
                     .font(.system(size: 11))
                     .foregroundColor(Theme.textFaint)
             }
@@ -270,6 +312,9 @@ struct JobRow: View {
 
 struct APIKeyBar: View {
     @EnvironmentObject var queue: JobQueue
+    let service: KeyedService
+    /// The tab it is shown in, whose log gets the messages.
+    var tab: AppTab = .subtitles
     @State private var draft = ""
     @State private var editing = false
 
@@ -277,16 +322,16 @@ struct APIKeyBar: View {
         Card(padding: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "key.fill").foregroundColor(Theme.mint)
-                if queue.apiKey != nil && !editing {
-                    Text("Groq API key saved").font(.system(size: 12))
-                    Text("…\(String(queue.apiKey?.suffix(4) ?? ""))")
+                if let key = queue.key(service), !editing {
+                    Text("\(service.name) API key saved").font(.system(size: 12))
+                    Text("…\(String(key.suffix(4)))")
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundColor(Theme.textFaint)
                     Spacer()
                     Button("Change") { editing = true }.buttonStyle(.pillSmall)
-                    Button("Remove") { queue.removeKey() }.buttonStyle(.pillSmall)
+                    Button("Remove") { queue.removeKey(service, tab: tab) }.buttonStyle(.pillSmall)
                 } else {
-                    SecureField("Paste your free Groq API key (starts with gsk_)", text: $draft, onCommit: save)
+                    SecureField(service == .groq ? "Paste your free Groq API key (starts with gsk_)" : "Paste your free Gemini API key", text: $draft, onCommit: save)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
                         .padding(.horizontal, 8)
@@ -299,7 +344,7 @@ struct APIKeyBar: View {
                     if editing {
                         Button("Cancel") { editing = false; draft = "" }.buttonStyle(.pillSmall)
                     }
-                    Link("Get a free key", destination: URL(string: "https://console.groq.com/keys")!)
+                    Link("Get a free key", destination: service.keyPage)
                         .font(.system(size: 11))
                         .foregroundColor(Theme.mint)
                 }
@@ -308,7 +353,7 @@ struct APIKeyBar: View {
     }
 
     private func save() {
-        queue.saveKey(draft)
+        queue.saveKey(draft, for: service, tab: tab)
         draft = ""
         editing = false
     }

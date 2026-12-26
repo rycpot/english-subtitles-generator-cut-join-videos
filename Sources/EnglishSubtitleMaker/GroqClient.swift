@@ -19,6 +19,10 @@ struct GroqClient {
     /// long are sat out automatically; longer ones mean the daily limit.
     static let maxRateLimitWait: Double = 65 * 60
     static let maxTransientRetries = 4
+    /// Text requests reach the per-minute limit all the time on the free plan, so
+    /// waits up to this long are normal there and not worth a message.
+    private static let quietWait: Double = 120
+    private let pacer = TokenPacer(maxReply: SubtitleTranslation.maxReplyTokens)
 
     private static let session: URLSession = {
         let config = URLSessionConfiguration.default
@@ -101,11 +105,30 @@ struct GroqClient {
         }
     }
 
+    // MARK: Text
+
+    /// Sends one batch of subtitle lines to the chat model and returns its raw reply.
+    func translateText(_ body: Data) async throws -> Data {
+        var req = URLRequest(url: Groq.chatURL)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        do {
+            return try await send(req, body: body, pacer: pacer)
+        } catch let error as GroqHTTPError {
+            // Too many tokens at once, or a reply that didn't fit the JSON format.
+            if error.status == 413 || (error.status == 400 && error.message.lowercased().contains("generate")) {
+                log(.detail, "Groq could not handle this batch (\(error.message.prefix(200))); trying it in smaller pieces.")
+                throw SubtitleTranslation.BatchRejected(error.message)
+            }
+            throw SubtitleError(.badRequest, error.message)
+        }
+    }
+
     // MARK: Transport
 
     /// Sends a request, retrying rate limits, server errors and network drops.
     /// Throws `GroqHTTPError` for other 4xx replies.
-    private func send(_ request: URLRequest, body: Data) async throws -> Data {
+    private func send(_ request: URLRequest, body: Data, pacer: TokenPacer? = nil) async throws -> Data {
         var req = request
         req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
 
@@ -113,6 +136,7 @@ struct GroqClient {
         var rateLimitWaits = 0
         while true {
             try Task.checkCancellation()
+            if let pacer { try await Self.sleep(pacer.delay(bytes: body.count)) }
             let data: Data
             let http: HTTPURLResponse
             do {
@@ -138,6 +162,9 @@ struct GroqClient {
             let message = GroqErrorEnvelope.message(from: data) ?? ""
             switch http.statusCode {
             case 200:
+                pacer?.update(limit: http.value(forHTTPHeaderField: "x-ratelimit-limit-tokens"),
+                              remaining: http.value(forHTTPHeaderField: "x-ratelimit-remaining-tokens"),
+                              reply: data, bytes: body.count)
                 return data
             case 401:
                 throw SubtitleError(.apiKeyInvalid, message)
@@ -148,6 +175,10 @@ struct GroqClient {
                 rateLimitWaits += 1
                 if wait > Self.maxRateLimitWait || rateLimitWaits > 12 {
                     throw SubtitleError(.rateLimitExhausted, "Groq says: \(message.isEmpty ? "try again in \(Self.describe(wait))" : message)")
+                }
+                if pacer != nil, wait <= Self.quietWait {
+                    try await Self.sleep(wait + 1)
+                    continue
                 }
                 if wait >= 5 {
                     log(.warning, "Groq free-tier limit hit. Waiting \(Self.describe(wait)) then continuing automatically…")

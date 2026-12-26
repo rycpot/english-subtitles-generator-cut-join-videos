@@ -4,12 +4,16 @@ import SwiftUI
 
 @main
 enum Entry {
-    static func main() {
+    @MainActor static func main() {
         if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--selftest" {
-            SelfTest.run(input: URL(fileURLWithPath: CommandLine.arguments[2]))
+            SelfTest.run(input: URL(fileURLWithPath: CommandLine.arguments[2]),
+                         service: CommandLine.arguments.last == "gemini" ? .gemini : .groq)
         }
         if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--selftest-tools" {
             SelfTest.runTools(folder: URL(fileURLWithPath: CommandLine.arguments[2]))
+        }
+        if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--selftest-google" {
+            SelfTest.runGoogle()
         }
         EnglishSubtitleMakerApp.main()
     }
@@ -57,13 +61,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// `EnglishSubtitleMaker --selftest <file>`: runs everything up to the upload
 /// (probe, extract, find pauses, split) and prints the log. Used by CI.
 enum SelfTest {
-    static func run(input: URL) -> Never {
+    static func run(input: URL, service: SpeechService) -> Never {
         guard let ffmpeg = AppPaths.findFFmpeg() else {
             print("FAIL: ffmpeg not found")
             exit(2)
         }
         print("ffmpeg: \(ffmpeg.path)")
-        let pipeline = Pipeline(input: input, ffmpeg: ffmpeg, settings: .current(), apiKey: nil,
+        var settings = PipelineSettings.current()
+        settings.service = service
+        let pipeline = Pipeline(input: input, ffmpeg: ffmpeg, settings: settings, groqKey: nil, geminiKey: nil,
                                 log: { _, text in print(text) }, progress: { _, _ in })
         Task.detached {
             do {
@@ -311,6 +317,24 @@ enum SelfTest {
                     if fams != ["Courier New"] { failures += 1 }
                 }
 
+                // 12. Embedded subtitles: English is suggested, and every text track
+                //     comes out as .srt with its times.
+                let film = folder.appendingPathComponent("subs.mkv")
+                let ps = try await tools.probe(film)
+                let suggestOK = ps.subtitles.count == 3 && ps.suggestedSubtitle?.isEnglish == true
+                print(suggestOK ? "PASS subtitle tracks listed, English suggested"
+                                : "FAIL subtitle tracks: \(ps.subtitles.map(\.subtitleLabel))")
+                if !suggestOK { failures += 1 }
+                for (i, stream) in ps.subtitles.enumerated() {
+                    let srt = out.appendingPathComponent("film.\(stream.subtitleSuffix(number: i + 1)).srt")
+                    let cues = try await tools.extractSubtitle(film, probe: ps, stream: stream, to: srt)
+                    let saved = SRTFile.parse(try String(contentsOf: srt, encoding: .utf8))
+                    let ok = cues.count == 2 && saved == cues && abs(cues[0].start - 21) < 0.05
+                        && abs(cues[1].end - 42) < 0.05 && !cues.contains { $0.text.contains("<font") }
+                    print("\(ok ? "PASS" : "FAIL") extracted \(srt.lastPathComponent) (\(stream.subtitleLabel)): \(cues.map(\.text))")
+                    if !ok { failures += 1 }
+                }
+
                 // The quick cut must not have fallen back to full re-encoding anywhere.
                 let fell = fallbacks.count
                 print(fell == 0 ? "PASS quick cut used throughout" : "FAIL quick cut fell back \(fell) time(s)")
@@ -329,6 +353,49 @@ enum SelfTest {
 }
 
 extension SelfTest {
+    /// `EnglishSubtitleMaker --selftest-google`: a live translation of 300 French lines.
+    @MainActor static func runGoogle() -> Never {
+        let phrases = ["Bonjour, comment allez-vous ?", "La maison est très grande.", "Je ne sais pas où il est.",
+                       "- Tu viens ?\n- Non, merci.", "Il faut partir maintenant."]
+        let cues = (0..<300).map { i in
+            Cue(start: Double(i), end: Double(i) + 0.9,
+                text: i % 5 == 3 ? phrases[3] : "\(phrases[i % 5]) \(i)")
+        }
+        // Lines Google left in French when it had to guess their language.
+        let short = ["Non.", "Non !", "Commandant.", "Papa...", "Hein ?", "Chut.", "Continue.", "On arrive.", "Vas-y.",
+                     "- Oui, Madame.\n- Monte.", "- C'est encore loin ?\n- Non.", "- Tu es blessée ?\n- Non.", "- Quoi ?\n- Viens.",
+                     "- Merci.\n- Tiens.", "- Je ne peux pas.\n- Mais si.", "Willa !"]
+            .enumerated().map { Cue(start: Double($0), end: Double($0) + 0.9, text: $1) }
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        Task { @MainActor in
+            let started = Date()
+            do {
+                let out = try await SubtitleTranslator(log: { _, text in print("  " + text) }, progress: { _, _ in })
+                    .translateWithGoogle(cues, language: "fr")
+                let changed = zip(cues, out).filter { $0.text != $1.text }.count
+                print("\(changed) of \(cues.count) lines changed in \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+                out.prefix(5).forEach { print("  \($0.text)") }
+                for language in ["fr", nil] {
+                    print("Short lines, language \(language ?? "guessed"):")
+                    let texts = (try? await GoogleTranslator().translate(short.map(\.text), from: language) { _ in }) ?? []
+                    print("  raw: \(texts.map { $0 ?? "(unchanged)" })")
+                }
+                let brief = try await SubtitleTranslator(log: { _, text in print("  " + text) }, progress: { _, _ in })
+                    .translateWithGoogle(short, language: "fr")
+                print("  final: \(brief.map(\.text))")
+                let ok = changed == cues.count && out[0].text.lowercased().contains("hello") && out[3].text.contains("\n")
+                print(ok ? "GOOGLE OK" : "GOOGLE FAILED")
+                exit(ok ? 0 : 1)
+            } catch {
+                print("GOOGLE FAILED: \(error)")
+                exit(1)
+            }
+        }
+        app.run()
+        exit(1)
+    }
+
     /// RGB of one pixel (x, y from the top-left).
     static func pixel(_ image: CGImage, x: Int, y: Int) -> (r: Int, g: Int, b: Int) {
         var data = [UInt8](repeating: 0, count: 4)

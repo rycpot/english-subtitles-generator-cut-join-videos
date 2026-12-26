@@ -6,38 +6,53 @@
 
 # English Subtitles Generator, Cut & Join Videos
 
-Three tools for movies on your Mac, in one small app: **English subtitles** for foreign-language films, a frame-exact **Cutter/Splitter**, and a **Joiner**. They're described below, subtitles first.
+Tools for movies on your Mac, in one small app: **English subtitles** for foreign-language films, **Extract** for subtitles already inside a video, a frame-exact **Cutter/Splitter**, and a **Joiner**. They're described below, subtitles first.
 
 A small macOS app: **drop a foreign-language movie (.mp4, .mkv, …) on it and get English subtitles** (`Movie.srt`) saved next to the movie. VLC picks them up automatically. If a `Movie.srt` already exists, it is kept as `Movie.srt.bak`.
 
-The speech recognition and translation run on [Groq](https://groq.com)'s free Whisper API (`whisper-large-v3`), so it's fast even on an older Mac. A 2-hour film takes **about 15 minutes**: that pace is set by the free tier's limit of 20 requests a minute. The log shows an estimate when a job starts.
+Speech recognition runs on Google's free [Gemini Transcribe](https://aistudio.google.com/docs/models/gemini-transcribe-1) (`gemini-transcribe-1`), which writes down the dialogue with a time for every word. The lines are then translated to English by Groq AI or Google Translate. [Groq](https://groq.com)'s Whisper is still there as a second choice.
 
 - Runs on **macOS 12 Monterey or later** and is built for **Intel Macs** (it also runs on Apple Silicon through Rosetta).
-- **Free**: needs only a free Groq account. Nothing is installed besides the app, which bundles its own ffmpeg.
+- **Free**: needs a free Google AI key, and a free Groq key for the better translation. No card is needed for either. Nothing is installed besides the app, which bundles its own ffmpeg.
 - Shows a live progress bar and a log. Every failure has an **error code** (see the table below).
 
 ## How it works
 
 1. **Read the file.** ffmpeg lists the audio tracks. If there are several, the app picks the first one *not* tagged English, so it skips English dubs.
 2. **Extract the audio** as mono, 16 kHz MP3 (what Whisper uses internally). On 5.1/7.1 tracks it keeps only the centre channel, where film dialogue is mixed, which cuts out music and effects.
-3. **Split the audio into parts of 30 seconds or less**, cut at the quietest moment between phrases (measured every 0.1 s, so it works even over background music). Whisper listens in 30-second windows. On longer files it uses its own guessed timestamps to decide where the next window starts, and when translating (especially Telugu, Tamil and similar languages) those guesses go wrong: speech is skipped and subtitles drift out of sync after the first 30 seconds. One window per part avoids that. Silent parts are not uploaded at all.
-4. **Upload each part** to Groq's `/audio/translations` endpoint. Whisper transcribes and translates to English in one step and returns the text with timestamps.
-5. **Keep it English.** If a part comes back mostly in another language (Whisper sometimes mistakes the language of a short part, e.g. Korean for Chinese or Japanese), it is asked again once with an English-only hint. Leftover non-English words are removed from mixed lines, lines that repeat themselves are collapsed, and common filler ("Welcome to my channel") is dropped. Requests also ask Groq for English output (`language=en`) if Groq accepts it.
-6. **Build the SRT.** It shifts timestamps to film time, removes known Whisper "hallucinations" (such as "Thanks for watching!" over music), merges repeats, splits long lines (max 2 lines × 42 characters), and caps how long a short line stays on screen.
+3. **Split the audio** at the quietest moment between phrases (measured every 0.1 s, so it works even over background music). Silent parts are not uploaded at all.
+4. **Speech to text.** Choose the service under **Listen with**:
+   - **Gemini** (default) gets parts of up to 15 minutes, so a 2-hour film is about 10 requests. It writes down the dialogue in the original language with a time for every word; the app groups the words into subtitles at pauses and sentence ends. **Translate with** then decides who translates them, as in the Extract tab: Groq AI (better) or Google Translate (faster). If one fails, the other takes over. A film that is already in English is not translated.
+   - **Groq Whisper** gets parts of 30 seconds or less and answers in English in one step. Whisper listens in 30-second windows; on longer files it guesses where the next window starts, and speech is skipped and subtitles drift out of sync. Because of that a 2-hour film is about 250 requests, far more than Groq's free plan now allows in a day.
+5. **Keep it English** (Groq Whisper). If a part comes back mostly in another language, it is asked again once with an English-only hint. Leftover non-English words are removed from mixed lines, repeated lines are collapsed, and common filler ("Welcome to my channel", "Thanks for watching!" over music) is dropped.
+6. **Build the SRT.** It shifts timestamps to film time, splits long lines (max 2 lines × 42 characters), and caps how long a short line stays on screen.
 
 Finished parts are remembered, so if a job is interrupted (daily limit, Wi-Fi drop, quitting the app), drop the same file again and it continues where it stopped.
 
-## Groq free-tier limits
+## Free limits
 
-As published by Groq when this was written; they may change:
+As published in December 2026; they may change:
 
-| Limit | Value | What it means |
+| Service | Free limit | What it means |
 |---|---|---|
-| Audio per hour | 7,200 s (2 h) | About one feature film per hour. If a film is longer, the app **waits automatically** (it shows a countdown) until Groq frees up capacity, then continues. |
-| Audio per day | 28,800 s (8 h) | About 3–4 films a day. |
-| File size | 25 MB | The app's parts are under 0.3 MB. |
-| Requests per minute | 20 | The app sends at most one request every 3.1 s to stay under this; it sets the ~15 min per 2-hour film. |
-| Requests per day | 2,000 | About 250 requests per 2-hour film, so the audio limit above is reached first. |
+| Gemini Transcribe | 300 requests a day, 100,000 tokens a minute | Several films a day. The app sends a part at most every 15 s to stay under the per-minute limit. |
+| Groq AI (translation) | 100 requests and 200,000 tokens a day | About 3 films a day. |
+| Groq Whisper | 10 requests a minute, 100 a day; 30 min of audio an hour, 2 h a day | About 45 minutes of film a day. Longer films continue the next day. |
+
+On Gemini's free plan Google may use the audio to improve its products. Don't turn on billing for the key's project if you want to stay on the free plan.
+
+## Extract: subtitles already inside the video
+
+Many .mkv and .mp4 files carry their own subtitles. The **Extract** tab saves them as an `.srt` file and can then translate them. When a film has such a track, this is faster than the Subtitles tab and follows the original timing exactly.
+
+1. **Extract:** drop a video. The tab lists its subtitle tracks with language, title and format; pick one (English is preselected if there is one) and click **Extract**. It is saved next to the video as `Movie.<language>.srt`, e.g. `Movie.ger.srt`. SRT tracks are copied unchanged; ASS, WebVTT and MP4 text are converted without their fonts and colours.
+2. **Translate to English** (optional): saved as `Movie.en.srt` with the same timing. Choose who translates:
+   - **Groq AI** (default): the better translation. It sends the lines to `openai/gpt-oss-120b` with your saved key, in batches of up to 50 with the preceding lines as context. Groq's free plan limits the text per minute, so the app paces itself and shows the time left; a film takes about 7 minutes. If the daily limit runs out, translate again later: finished lines are remembered.
+   - **Google Translate**: free, no key, and a whole film takes seconds. The app loads Google's website translator on a small hidden page. Each subtitle is translated on its own, so jokes, idioms and sentences that run over several subtitles come out less well than with Groq. Google has ended support for this widget, so it could stop working; if it does and a Groq key is saved, the app switches to Groq by itself.
+
+- Only the subtitle text (and, for Groq, its language) is sent to the service you choose.
+- Existing files are never overwritten; a second one is named `Movie.en (2).srt`.
+- **Picture subtitles** (PGS from Blu-rays, VobSub from DVDs, DVB) contain no text, so they are listed but can't be extracted.
 
 ## Cutter and Joiner
 
@@ -67,10 +82,6 @@ Three more tabs use the bundled ffmpeg: cut and join videos **without changing t
 - After a smart cut, the app decodes the frames around every join to check them; if anything is wrong it redoes the job with full re-encoding automatically.
 - Temporary files need about as much free space as the result.
 
-## Long films
-
-A 3-hour film is about 390 parts. The first 2 hours of audio go through at full speed (about 13 minutes). Then Groq's hourly limit (2 hours of audio per hour) kicks in: the app waits, with a countdown in the window, and continues on its own as capacity frees up. **Expect roughly 45–75 minutes in total**, with nothing to do on your side. Two 3-hour films fit in one day's free allowance.
-
 ## Install (first time)
 
 1. **Download** `EnglishSubtitlesGenerator-CutJoinVideos-macOS.zip`:
@@ -83,28 +94,26 @@ A 3-hour film is about 390 parts. The first 2 hours of audio go through at full 
      ```
      xattr -dr com.apple.quarantine "/Applications/English Subtitles Generator, Cut & Join Videos.app"
      ```
-4. **Get a free Groq API key**:
-   1. Go to [console.groq.com/keys](https://console.groq.com/keys) and sign in with Google or email.
-   2. Click **Create API Key** and copy the key (it starts with `gsk_`).
-   3. Paste it into the box at the top of the app and click **Save**. The app checks the key with Groq straight away.
+4. **Get the free keys** (no card needed) and paste each into its box at the top of the app:
+   - **Gemini**, for the speech: [aistudio.google.com/apikey](https://aistudio.google.com/apikey), sign in with Google and create a key.
+   - **Groq**, for the better translation: [console.groq.com/keys](https://console.groq.com/keys), click **Create API Key** (it starts with `gsk_`). Without it, Google Translate is used.
 
-   The key is stored in `~/Library/Application Support/EnglishSubtitleMaker/groq-api-key`, readable only by your user account.
+   The keys are stored in `~/Library/Application Support/EnglishSubtitleMaker/`, readable only by your user account.
 
 ## Use
 
 - **Several audio tracks** (e.g. original + English dub): the app asks which one to use, with its best guess (the first track not tagged English) preselected. The log always says which track was used.
 
 - Drag one or more movies (or a folder) onto the window or onto the app's Dock icon. You can also click **Choose Files…**.
-- Watch the progress bar and log. When the job finishes, `Movie.srt` sits next to `Movie.mkv`. The log lists each part's English lines, so you can see where Whisper returned nothing.
+- Watch the progress bar and log. When the job finishes, `Movie.srt` sits next to `Movie.mkv`. The log lists each part's English lines, so you can see where nothing was heard.
 - Open the movie in VLC and the subtitles appear. If they don't, use **Subtitle → Add Subtitle File…** in VLC.
 - If macOS asks for access to Downloads, Desktop or another folder, click **OK**. The app needs it to save the `.srt` next to the movie.
 
 **Settings** (⌘,) has:
-- The model: `whisper-large-v3` is the default and best for translation.
 - The centre-channel "dialogue focus" option.
 - **Clear Saved Progress**, which deletes the remembered parts of unfinished jobs.
 
-Each tab (Subtitles, Cutter, Joiner) has its own log at the bottom of the window, with **Copy Log** and **Clear Log** buttons (clearing only empties the window; the files are kept). The logs are also written to `~/Library/Logs/EnglishSubtitleMaker/` as `Subtitles.log`, `Cutter.log` and `Joiner.log` (**Open Log Folder** button).
+Each tab has its own log at the bottom of the window, with **Copy Log** and **Clear Log** buttons (clearing only empties the window; the files are kept). The logs are also written to `~/Library/Logs/EnglishSubtitleMaker/` as `Subtitles.log`, `Extract.log`, `Cutter.log` and so on (**Open Log Folder** button).
 
 ## Error codes
 
@@ -115,14 +124,14 @@ Each tab (Subtitles, Cutter, Joiner) has its own log at the bottom of the window
 | E103 | No audio track | The file has no audio ffmpeg can read. |
 | E104 | Audio extraction failed | The file may be damaged. See the ffmpeg lines in the log. |
 | E105 | Audio splitting failed | See the ffmpeg lines in the log. |
-| E201 | No Groq API key | Paste your key at the top of the window. |
-| E202 | Key rejected | Create a new key at console.groq.com/keys. |
-| E203 | Access refused by Groq | Your account or network can't use the model. |
+| E201 | No API key | Paste your key at the top of the window. |
+| E202 | Key rejected | Create a new key with the link next to the box. |
+| E203 | Access refused | Your account or network can't use the model. |
 | E204 | Part too large | Shouldn't happen; please report it with the log. |
-| E205 | Request rejected | See Groq's message in the log. |
-| E206 | Daily free limit used up | Groq asked for a wait of more than an hour, which means the daily limit (about 8 hours of audio) is reached. Drop the file again later: finished parts are kept. |
-| E207 | Groq server error | Retried 4 times automatically; try again later. |
-| E208 | Network problem | Retried 4 times automatically; check your connection and drop the file again. |
+| E205 | Request rejected | See the service's message in the log. |
+| E206 | Free limit used up | The service's free daily allowance is reached. Start the same job again later: finished parts are kept. |
+| E207 | Server error | Retried several times automatically; try again later. |
+| E208 | Network problem | Retried several times automatically; check your connection and drop the file again. |
 | E209 | Unexpected reply | Try again; report it with the log if it repeats. |
 | E301 | Can't save the .srt | The folder is read-only or macOS blocked access. |
 | E302 | No speech found | Check the log to see which audio track was used. |
@@ -130,6 +139,9 @@ Each tab (Subtitles, Cutter, Joiner) has its own log at the bottom of the window
 | E402 | Cannot read the video | The file may be damaged or has no video track. |
 | E403 | Cutting failed | See the ffmpeg lines in the log; check free disk space. |
 | E404 | Joining failed | See the ffmpeg lines in the log; check free disk space. |
+| E501 | Subtitle extraction failed | See the ffmpeg lines in the log; check that the subtitles show in VLC. |
+| E502 | Subtitle track is empty | Pick another subtitle track. |
+| E503 | Nothing was translated | Try again, or choose the other translator. |
 | E900 | Cancelled | You stopped the job. Finished parts are kept. |
 | E999 | Unexpected error | Please report it with the log. |
 
@@ -162,7 +174,7 @@ FFMPEG_BIN=/path/to/ffmpeg scripts/build-app.sh   # → dist/EnglishSubtitlesGen
 
 GitHub Actions (`.github/workflows/build.yml`) does this on every push:
 1. Runs the unit tests.
-2. Downloads a static Intel ffmpeg from [evermeet.cx](https://evermeet.cx/ffmpeg/).
+2. Takes the static Intel ffmpeg from this repository's v1.7.6 release (originally from evermeet.cx, which no longer offers it). **Keep that release**: builds need it.
 3. Builds the app and checks that both binaries run on macOS 12.
 4. Self-tests the packaged app on a synthetic two-track movie.
 5. Uploads the zip. Pushing a tag like `v1.0.0` also publishes a release.
