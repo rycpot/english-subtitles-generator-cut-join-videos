@@ -141,7 +141,7 @@ struct SubtitleTranslator {
     let log: (LogLevel, String) -> Void
     let progress: (Double, String) -> Void
 
-    /// Uses the chosen service, and the other one when that isn't possible.
+    /// For lines heard by speech recognition. Uses the chosen service, and the other one when that isn't possible.
     func translate(_ cues: [Cue], languageCode: String?, engine: TranslationEngine, groqKey: String?) async throws -> [Cue] {
         let name = LanguageTag.name(languageCode)
         let google = LanguageTag.google(languageCode)
@@ -150,12 +150,12 @@ struct SubtitleTranslator {
             return try await translateWithGoogle(cues, language: google)
         }
         do {
-            return engine == .groq ? try await translateWithGroq(cues, language: name, apiKey: groqKey)
+            return engine == .groq ? try await translateWithGroq(cues, language: name, apiKey: groqKey, fromSpeech: true)
                                    : try await translateWithGoogle(cues, language: google)
         } catch let error as SubtitleError {
             log(.warning, "\(error.description). Using \(engine == .groq ? "Google Translate" : "Groq") instead…")
             return engine == .groq ? try await translateWithGoogle(cues, language: google)
-                                   : try await translateWithGroq(cues, language: name, apiKey: groqKey)
+                                   : try await translateWithGroq(cues, language: name, apiKey: groqKey, fromSpeech: true)
         }
     }
 
@@ -204,7 +204,7 @@ struct SubtitleTranslator {
 
     /// Through Groq, saving each finished batch so that a job stopped by the
     /// daily limit or a network drop continues where it was.
-    func translateWithGroq(_ cues: [Cue], language: String?, apiKey: String) async throws -> [Cue] {
+    func translateWithGroq(_ cues: [Cue], language: String?, apiKey: String, fromSpeech: Bool = false) async throws -> [Cue] {
         let lines = SubtitleTranslation.lines(from: cues)
         guard !lines.isEmpty else { throw SubtitleError(.emptySubtitles) }
         let saved = Self.savedFile(lines)
@@ -217,7 +217,7 @@ struct SubtitleTranslator {
         progress(max(0.01, Double(done.count) / Double(lines.count) * 0.98), "Translating…")
 
         let client = GroqClient(apiKey: apiKey, log: log, status: { progress(0, $0) })
-        let english = try await SubtitleTranslation.translate(lines, language: language, done: done, progress: { soFar in
+        let english = try await SubtitleTranslation.translate(lines, language: language, fromSpeech: fromSpeech, done: done, progress: { soFar in
             progress(Double(soFar.count) / Double(lines.count) * 0.98, "Translated \(soFar.count) of \(lines.count) lines" + Self.timeLeft(since: started, done: soFar.count - done.count, left: lines.count - soFar.count) + "…")
             try? FileManager.default.createDirectory(at: AppPaths.cache, withIntermediateDirectories: true)
             try? JSONEncoder().encode(soFar).write(to: saved, options: .atomic)
