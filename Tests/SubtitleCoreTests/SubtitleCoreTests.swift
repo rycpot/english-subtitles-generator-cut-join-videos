@@ -259,6 +259,14 @@ final class SubtitleBuilderTests: XCTestCase {
         XCTAssertEqual(single[0].end, 3, accuracy: 1e-9, "a short line is not left up for 20 s")
     }
 
+    func testSplittingLeavesNoStrayWords() {
+        let long = "But they’re absent for exactly one week each year—the same week Sato Nami burned to death."
+        let cues = SubtitleBuilder.polished([Cue(start: 0, end: 6, text: long)])
+        XCTAssertEqual(cues.count, 2)
+        XCTAssertEqual(cues.map(\.text).joined(separator: " "), long)
+        XCTAssertTrue(cues.allSatisfy { (30...60).contains($0.text.count) }, "\(cues.map(\.text))")
+    }
+
     func testSplitsLongTextAndWraps() {
         let long = "I told you a hundred times that we cannot go back to that village after what happened there last winter, do you understand me?"
         let cues = SubtitleBuilder.buildCues(from: [ChunkResult(offset: 0, length: 60, segments: [GroqSegment(start: 0, end: 10, text: long)])])
@@ -780,6 +788,11 @@ final class SubtitleTranslationTests: XCTestCase {
         XCTAssertEqual(cues.map(\.text).joined(separator: " "), words.map(\.text).joined().trimmingCharacters(in: .whitespaces))
         XCTAssertTrue(cues.allSatisfy { $0.end - $0.start <= 6.6 && $0.text.count <= 84 })
         XCTAssertTrue(cues[0].text.hasSuffix(","))
+        // Korean lines are kept shorter, and an answer gets its own line.
+        let korean = (0..<20).map { TimedWord(text: " 안녕하세요", start: Double($0) * 0.3, end: Double($0) * 0.3 + 0.25) }
+        XCTAssertTrue(Gemini.cues(from: korean).allSatisfy { $0.text.count <= 38 })
+        let answer = [TimedWord(text: " 마녀사냥?", start: 0, end: 0.5), TimedWord(text: " 네.", start: 0.55, end: 0.8)]
+        XCTAssertEqual(Gemini.cues(from: answer).map(\.text), ["마녀사냥?", "네."])
         // "Mr." doesn't end a sentence; music notes in brackets are dropped.
         let title = [TimedWord(text: " Good evening", start: 0, end: 1), TimedWord(text: " Mr.", start: 1.1, end: 1.5), TimedWord(text: " Smith.", start: 1.8, end: 2.2),
                      TimedWord(text: " [Music]", start: 5, end: 6)]

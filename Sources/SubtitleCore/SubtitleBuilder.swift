@@ -151,23 +151,19 @@ public enum SubtitleBuilder {
         fixTiming(cues.map { Cue(start: $0.start, end: $0.end, text: cleaned($0.text)) }.flatMap(splitLong))
     }
 
-    /// Splits a cue whose text does not fit two lines into several cues,
+    /// Splits a cue whose text does not fit two lines into several cues of about
+    /// the same length (so no single word is left over),
     /// sharing the time in proportion to text length.
     static func splitLong(_ cue: Cue) -> [Cue] {
         let limit = maxLineLength * maxLines
         guard cue.text.count > limit else { return [cue] }
+        let words = cue.text.split(separator: " ").map(String.init)
         var pieces: [String] = []
-        var current = ""
-        for word in cue.text.split(separator: " ").map(String.init) {
-            let candidate = current.isEmpty ? word : current + " " + word
-            if candidate.count > limit, !current.isEmpty {
-                pieces.append(current)
-                current = word
-            } else {
-                current = candidate
-            }
-        }
-        if !current.isEmpty { pieces.append(current) }
+        var count = (cue.text.count + limit - 1) / limit
+        repeat {
+            pieces = evenPieces(words, count: count)
+            count += 1
+        } while count <= words.count && pieces.contains(where: { $0.count > limit })
         let total = Double(pieces.reduce(0) { $0 + $1.count })
         var t = cue.start
         return pieces.map { piece in
@@ -175,6 +171,26 @@ public enum SubtitleBuilder {
             defer { t += d }
             return Cue(start: t, end: t + d, text: piece)
         }
+    }
+
+    /// Joins the words into `count` pieces of similar length.
+    private static func evenPieces(_ words: [String], count: Int) -> [String] {
+        let share = Double(words.reduce(0) { $0 + $1.count + 1 }) / Double(count)
+        var pieces: [String] = []
+        var current: [String] = []
+        var position = 0.0
+        for word in words {
+            let length = Double(word.count + 1)
+            // Next piece once most of this word lies past the current one's share.
+            if !current.isEmpty, position + length / 2 > share * Double(pieces.count + 1) {
+                pieces.append(current.joined(separator: " "))
+                current = []
+            }
+            current.append(word)
+            position += length
+        }
+        if !current.isEmpty { pieces.append(current.joined(separator: " ")) }
+        return pieces
     }
 
     static func fixTiming(_ input: [Cue]) -> [Cue] {

@@ -139,8 +139,10 @@ public enum Gemini {
             if let first = current.first, let last = current.last {
                 let gap = word.start - last.end
                 let text = current.map(\.text).joined()
-                let limit = isUnspaced(text) ? 30 : SubtitleBuilder.maxLineLength * SubtitleBuilder.maxLines
-                if gap > 0.8 || (endsSentence(last.text) && (gap > 0.15 || last.end - first.start >= 1.2)) {
+                let limit = maxLength(text)
+                // The answer to a question is usually another speaker's.
+                let isQuestion = text.trimmingCharacters(in: .whitespaces).last.map { "?？؟".contains($0) } ?? false
+                if gap > 0.8 || isQuestion || (endsSentence(last.text) && (gap > 0.15 || last.end - first.start >= 1.2)) {
                     close(current.count)
                 } else if word.end - first.start > 6.5 || text.count + word.text.count > limit {
                     // Prefer to break after a comma.
@@ -168,12 +170,16 @@ public enum Gemini {
         return !abbreviations.contains(text.lowercased())
     }
 
-    /// Chinese, Japanese and Thai: no spaces, and fewer characters say more.
-    private static func isUnspaced(_ text: String) -> Bool {
-        let count = text.unicodeScalars.filter {
-            (0x3040...0x30FF).contains($0.value) || (0x3400...0x9FFF).contains($0.value) || (0x0E00...0x0E7F).contains($0.value)
-        }.count
-        return count * 2 > text.unicodeScalars.count
+    /// Longest line in the original language. Asian scripts say more per
+    /// character, so their lines must be shorter for the English to fit.
+    private static func maxLength(_ text: String) -> Int {
+        func share(_ ranges: [ClosedRange<UInt32>]) -> Double {
+            let scalars = text.unicodeScalars
+            return Double(scalars.filter { c in ranges.contains { $0.contains(c.value) } }.count) / Double(max(1, scalars.count))
+        }
+        if share([0x3040...0x30FF, 0x3400...0x9FFF, 0x0E00...0x0E7F]) > 0.5 { return 30 }
+        if share([0xAC00...0xD7AF]) > 0.5 { return 38 }
+        return SubtitleBuilder.maxLineLength * SubtitleBuilder.maxLines
     }
 
     /// The film's main language, or nil if unknown, and whether it is
