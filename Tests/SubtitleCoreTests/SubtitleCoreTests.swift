@@ -781,7 +781,7 @@ final class SubtitleTranslationTests: XCTestCase {
         XCTAssertTrue(cues.allSatisfy { $0.end - $0.start <= 6.6 && $0.text.count <= 84 })
         XCTAssertTrue(cues[0].text.hasSuffix(","))
         // "Mr." doesn't end a sentence; music notes in brackets are dropped.
-        let title = [TimedWord(text: " Good evening Mr.", start: 0, end: 1.5), TimedWord(text: " Smith.", start: 1.8, end: 2.2),
+        let title = [TimedWord(text: " Good evening", start: 0, end: 1), TimedWord(text: " Mr.", start: 1.1, end: 1.5), TimedWord(text: " Smith.", start: 1.8, end: 2.2),
                      TimedWord(text: " [Music]", start: 5, end: 6)]
         XCTAssertEqual(Gemini.cues(from: title).map(\.text), ["Good evening Mr. Smith."])
     }
