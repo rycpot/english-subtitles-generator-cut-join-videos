@@ -3,6 +3,13 @@ import Foundation
 import SubtitleCore
 import SwiftUI
 
+/// Who translates the extracted subtitles.
+enum TranslationEngine: String, CaseIterable, Identifiable {
+    case google = "Google Translate"
+    case groq = "Groq AI"
+    var id: String { rawValue }
+}
+
 /// Saves a subtitle track that is inside a video as an .srt file, and can
 /// then translate it to English.
 @MainActor
@@ -19,6 +26,9 @@ final class ExtractorModel: ToolModel {
     /// The chosen track (a stream index).
     @Published var track: Int?
     @Published var extracted: Extracted?
+    @Published var engine = TranslationEngine(rawValue: UserDefaults.standard.string(forKey: "translationEngine") ?? "") ?? .google {
+        didSet { UserDefaults.standard.set(engine.rawValue, forKey: "translationEngine") }
+    }
 
     init() {
         super.init(status: "Drop a video that has subtitles inside it.", channel: .extract)
@@ -84,12 +94,30 @@ final class ExtractorModel: ToolModel {
     }
 
     func translate() {
-        guard let file, let extracted, let apiKey = JobQueue.shared.apiKey else { return }
+        guard let file, let extracted else { return }
+        let engine = self.engine
+        let apiKey = JobQueue.shared.apiKey
+        if engine == .groq, apiKey == nil { return }
         let language = LanguageTag.name(extracted.stream.tags?["language"])
         let out = Self.uniqueURL(in: file.deletingLastPathComponent(), base: "\(Self.baseName(file)).en", ext: "srt")
-        start("Translating \(extracted.url.lastPathComponent) to English") { tools in
-            let cues = try await SubtitleTranslator(apiKey: apiKey, log: tools.log, progress: tools.progress)
-                .translate(extracted.cues, language: language)
+        start("Translating \(extracted.url.lastPathComponent) to English with \(engine.rawValue)") { tools in
+            let translator = SubtitleTranslator(log: tools.log, progress: tools.progress)
+            let cues: [Cue]
+            if engine == .google {
+                do {
+                    cues = try await translator.translateWithGoogle(extracted.cues)
+                } catch let error as SubtitleError where error.code != .emptySubtitles {
+                    // Google may drop its free widget at any time.
+                    guard let apiKey else {
+                        tools.log(.info, "If this keeps happening, choose Groq AI, which needs a free key.")
+                        throw error
+                    }
+                    tools.log(.warning, "\(error.description). Using Groq instead…")
+                    cues = try await translator.translateWithGroq(extracted.cues, language: language, apiKey: apiKey)
+                }
+            } else {
+                cues = try await translator.translateWithGroq(extracted.cues, language: language, apiKey: apiKey ?? "")
+            }
             do {
                 try SRTFile.text(from: cues).write(to: out, atomically: true, encoding: .utf8)
             } catch {
@@ -102,14 +130,40 @@ final class ExtractorModel: ToolModel {
     private static func baseName(_ url: URL) -> String { url.deletingPathExtension().lastPathComponent }
 }
 
-/// Runs a translation through Groq, saving each finished batch so that a job
-/// stopped by the daily limit or a network drop continues where it was.
+/// Translates subtitles to English, keeping their times.
 struct SubtitleTranslator {
-    let apiKey: String
     let log: (LogLevel, String) -> Void
     let progress: (Double, String) -> Void
 
-    func translate(_ cues: [Cue], language: String?) async throws -> [Cue] {
+    func translateWithGoogle(_ cues: [Cue]) async throws -> [Cue] {
+        let lines = SubtitleTranslation.lines(from: cues)
+        guard !lines.isEmpty else { throw SubtitleError(.emptySubtitles) }
+        progress(0.02, "Translating…")
+        var english: [Int: String] = [:]
+        // Lines Google skipped are tried once more on a fresh page.
+        for attempt in 1...2 {
+            let rows = SubtitleTranslation.rows(lines.filter { english[$0.id] == nil })
+            if rows.isEmpty { break }
+            do {
+                let result = try await GoogleTranslator().translate(rows.map(\.text)) { done in
+                    if attempt == 1 { progress(Double(done) / Double(rows.count) * 0.95, "Translated \(done) of \(rows.count) lines…") }
+                }
+                english.merge(SubtitleTranslation.joinRows(rows, result)) { $1 }
+            } catch let error as SubtitleError where attempt == 2 {
+                log(.detail, "Second try: \(error.description)")
+            }
+        }
+        // Few lines back means Google stopped part-way: not worth saving.
+        guard english.count * 2 >= lines.count else {
+            throw SubtitleError(.nothingTranslated, "Google translated only \(english.count) of \(lines.count) lines")
+        }
+        reportMissing(lines, english, cues)
+        return SubtitleTranslation.apply(english, to: cues)
+    }
+
+    /// Through Groq, saving each finished batch so that a job stopped by the
+    /// daily limit or a network drop continues where it was.
+    func translateWithGroq(_ cues: [Cue], language: String?, apiKey: String) async throws -> [Cue] {
         let lines = SubtitleTranslation.lines(from: cues)
         guard !lines.isEmpty else { throw SubtitleError(.emptySubtitles) }
         let saved = Self.savedFile(lines)
@@ -127,12 +181,15 @@ struct SubtitleTranslator {
         }, send: { try await client.translateText($0) })
 
         guard !english.isEmpty else { throw SubtitleError(.nothingTranslated) }
-        let missing = lines.filter { english[$0.id] == nil }
-        if !missing.isEmpty {
-            log(.warning, "\(missing.count) line\(missing.count == 1 ? "" : "s") could not be translated and stay\(missing.count == 1 ? "s" : "") in the original language, the first at \(TimeCode.format(cues[missing[0].id].start)).")
-        }
+        reportMissing(lines, english, cues)
         try? FileManager.default.removeItem(at: saved)
         return SubtitleTranslation.apply(english, to: cues)
+    }
+
+    private func reportMissing(_ lines: [TranslationLine], _ english: [Int: String], _ cues: [Cue]) {
+        let missing = lines.filter { english[$0.id] == nil }
+        guard let first = missing.first else { return }
+        log(.warning, "\(missing.count) line\(missing.count == 1 ? " was" : "s were") left as in the original, the first at \(TimeCode.format(cues[first.id].start)).")
     }
 
     private static func savedFile(_ lines: [TranslationLine]) -> URL {
@@ -228,10 +285,20 @@ struct ExtractorView: View {
 
     private func translateCard(_ extracted: ExtractorModel.Extracted) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            if queue.apiKey == nil { APIKeyBar(tab: .extract) }
+            if model.engine == .groq, queue.apiKey == nil { APIKeyBar(tab: .extract) }
             Card {
                 VStack(alignment: .leading, spacing: 10) {
-                    SectionTitle("2 · Translate to English (optional)")
+                    HStack {
+                        SectionTitle("2 · Translate to English (optional)")
+                        Spacer()
+                        Picker("", selection: $model.engine) {
+                            ForEach(TranslationEngine.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 240)
+                        .disabled(model.isRunning)
+                    }
                     Text("\(extracted.url.lastPathComponent) · \(extracted.cues.count) lines")
                         .font(.system(size: 13, weight: .medium))
                         .lineLimit(1)
@@ -247,13 +314,15 @@ struct ExtractorView: View {
                     HStack {
                         Text(extracted.stream.isEnglish
                              ? "This track is already tagged English, so it probably needs no translation."
-                             : "Uses your free Groq key. Timing stays the same; saved as \"Movie.en.srt\".")
+                             : model.engine == .google
+                                ? "Free, no key, takes seconds. Saved as \"Movie.en.srt\" with the same timing."
+                                : "Reads the surrounding lines, but takes minutes. Uses your free Groq key.")
                             .font(.system(size: 11))
                             .foregroundColor(Theme.textFaint)
                         Spacer()
                         Button("Translate to English") { model.translate() }
                             .buttonStyle(PillButtonStyle(prominent: !extracted.stream.isEnglish))
-                            .disabled(model.isRunning || queue.apiKey == nil)
+                            .disabled(model.isRunning || (model.engine == .groq && queue.apiKey == nil))
                     }
                 }
             }

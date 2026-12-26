@@ -44,11 +44,13 @@ As published by Groq when this was written; they may change:
 Many .mkv and .mp4 files carry their own subtitles. The **Extract** tab saves them as an `.srt` file and can then translate them. When a film has such a track, this is faster than the Subtitles tab and follows the original timing exactly.
 
 1. **Extract:** drop a video. The tab lists its subtitle tracks with language, title and format; pick one (English is preselected if there is one) and click **Extract**. It is saved next to the video as `Movie.<language>.srt`, e.g. `Movie.ger.srt`. SRT tracks are copied unchanged; ASS, WebVTT and MP4 text are converted without their fonts and colours.
-2. **Translate to English** (optional): the lines go to Groq's `openai/gpt-oss-120b` model with your saved key, in batches of up to 50 with the preceding lines as context, and come back as `Movie.en.srt` with the same timing. Only the subtitle text and language are sent.
+2. **Translate to English** (optional): saved as `Movie.en.srt` with the same timing. Choose who translates:
+   - **Google Translate** (default): free, no key, and a whole film takes seconds. The app loads Google's website translator on a small hidden page. Each subtitle is translated on its own. Google has ended support for this widget, so it could stop working; if it does and a Groq key is saved, the app switches to Groq by itself.
+   - **Groq AI**: sends the lines to `openai/gpt-oss-120b` with your saved key, in batches of up to 50 with the preceding lines as context. The free tier's limits make a film take several minutes, with short automatic waits. If the daily limit runs out, translate again later: finished lines are remembered.
 
+- Only the subtitle text (and, for Groq, its language) is sent to the service you choose.
 - Existing files are never overwritten; a second one is named `Movie.en (2).srt`.
 - **Picture subtitles** (PGS from Blu-rays, VobSub from DVDs, DVB) contain no text, so they are listed but can't be extracted.
-- Groq's free tier limits tokens per minute and per day, so the app waits and continues by itself. If the daily limit runs out, click **Translate to English** again later: finished lines are remembered.
 
 ## Cutter and Joiner
 
@@ -143,7 +145,7 @@ Each tab has its own log at the bottom of the window, with **Copy Log** and **Cl
 | E404 | Joining failed | See the ffmpeg lines in the log; check free disk space. |
 | E501 | Subtitle extraction failed | See the ffmpeg lines in the log; check that the subtitles show in VLC. |
 | E502 | Subtitle track is empty | Pick another subtitle track. |
-| E503 | Nothing was translated | Try again; report it with the log if it repeats. |
+| E503 | Nothing was translated | Try again, or choose the other translator. |
 | E900 | Cancelled | You stopped the job. Finished parts are kept. |
 | E999 | Unexpected error | Please report it with the log. |
 

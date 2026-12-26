@@ -158,6 +158,15 @@ jobs:
           arch -x86_64 "$APP/Contents/MacOS/EnglishSubtitleMaker" --selftest-tools "$T" | tee tools.log
           grep -q "^TOOLS OK$" tools.log
 
+      # Live, so it can fail when Google changes something: reported as a
+      # warning instead of blocking the build.
+      - name: Check the Google translation (live, does not fail the build)
+        timeout-minutes: 3
+        run: |
+          APP="dist/English Subtitles Generator, Cut & Join Videos.app"
+          arch -x86_64 "$APP/Contents/MacOS/EnglishSubtitleMaker" --selftest-google \
+            || echo "::warning::The live Google translation check failed"
+
       - uses: actions/upload-artifact@v4
         with:
           name: EnglishSubtitlesGenerator-CutJoinVideos-macOS

@@ -41,6 +41,29 @@ public enum SubtitleTranslation {
         }
     }
 
+    /// One entry per row for translators that work on plain text: two speakers
+    /// sharing a subtitle are translated separately, so each keeps a line.
+    public static func rows(_ lines: [TranslationLine]) -> [TranslationLine] {
+        lines.flatMap { line in
+            line.text.components(separatedBy: "\n").map { TranslationLine(id: line.id, text: $0) }
+        }
+    }
+
+    /// Puts translated rows back together. A subtitle counts only when all its
+    /// rows came back in English.
+    public static func joinRows(_ rows: [TranslationLine], _ english: [String?]) -> [Int: String] {
+        var parts: [Int: [String?]] = [:]
+        for (row, text) in zip(rows, english) {
+            let text = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let usable = !text.isEmpty && SubtitleBuilder.foreignRatio(text) <= 0.3
+            parts[row.id, default: []].append(usable ? text : nil)
+        }
+        return parts.compactMapValues { rows in
+            let kept = rows.compactMap { $0 }
+            return kept.count == rows.count ? kept.joined(separator: "\n") : nil
+        }
+    }
+
     private static func isSpeakerLine(_ line: String) -> Bool {
         guard let first = line.trimmingCharacters(in: .whitespaces).first else { return false }
         return "-–—‐".contains(first)

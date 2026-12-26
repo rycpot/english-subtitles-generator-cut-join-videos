@@ -108,7 +108,7 @@ public enum ErrorCode: String, CaseIterable {
         case .emptySubtitles:
             return "This track has no lines of text. Pick another subtitle track."
         case .nothingTranslated:
-            return "Groq returned no usable English lines. Try again; report it with the log if it repeats."
+            return "The service returned no usable English lines. Try again, or choose the other translator."
         case .cancelled:
             return "Stopped by you. Finished parts are remembered."
         case .unexpected:

@@ -699,6 +699,15 @@ final class SubtitleTranslationTests: XCTestCase {
         XCTAssertEqual(out[0].start, 1)
     }
 
+    func testRowsAreJoinedPerSubtitle() {
+        let lines = [TranslationLine(id: 0, text: "Hallo"), TranslationLine(id: 2, text: "- Ja?\n- Nein."),
+                     TranslationLine(id: 3, text: "- Eins\n- Zwei"), TranslationLine(id: 4, text: "こんにちは")]
+        let rows = SubtitleTranslation.rows(lines)
+        XCTAssertEqual(rows.map(\.id), [0, 2, 2, 3, 3, 4])
+        XCTAssertEqual(SubtitleTranslation.joinRows(rows, ["Hello", "- Yes?", "- No.", "- One", nil, "こんにちは"]),
+                       [0: "Hello", 2: "- Yes?\n- No."])
+    }
+
     func testBatchesRespectLimits() {
         let short = (0..<120).map { TranslationLine(id: $0, text: "abc") }
         XCTAssertEqual(SubtitleTranslation.batches(short).map(\.count), [50, 50, 20])

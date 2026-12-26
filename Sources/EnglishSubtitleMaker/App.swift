@@ -4,12 +4,15 @@ import SwiftUI
 
 @main
 enum Entry {
-    static func main() {
+    @MainActor static func main() {
         if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--selftest" {
             SelfTest.run(input: URL(fileURLWithPath: CommandLine.arguments[2]))
         }
         if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--selftest-tools" {
             SelfTest.runTools(folder: URL(fileURLWithPath: CommandLine.arguments[2]))
+        }
+        if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--selftest-google" {
+            SelfTest.runGoogle()
         }
         EnglishSubtitleMakerApp.main()
     }
@@ -347,6 +350,36 @@ enum SelfTest {
 }
 
 extension SelfTest {
+    /// `EnglishSubtitleMaker --selftest-google`: a live translation of 300 French lines.
+    @MainActor static func runGoogle() -> Never {
+        let phrases = ["Bonjour, comment allez-vous ?", "La maison est très grande.", "Je ne sais pas où il est.",
+                       "- Tu viens ?\n- Non, merci.", "Il faut partir maintenant."]
+        let cues = (0..<300).map { i in
+            Cue(start: Double(i), end: Double(i) + 0.9,
+                text: i % 5 == 3 ? phrases[3] : "\(phrases[i % 5]) \(i)")
+        }
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        Task { @MainActor in
+            let started = Date()
+            do {
+                let out = try await SubtitleTranslator(log: { _, text in print("  " + text) }, progress: { _, _ in })
+                    .translateWithGoogle(cues)
+                let changed = zip(cues, out).filter { $0.text != $1.text }.count
+                print("\(changed) of \(cues.count) lines changed in \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+                out.prefix(5).forEach { print("  \($0.text)") }
+                let ok = changed == cues.count && out[0].text.lowercased().contains("hello") && out[3].text.contains("\n")
+                print(ok ? "GOOGLE OK" : "GOOGLE FAILED")
+                exit(ok ? 0 : 1)
+            } catch {
+                print("GOOGLE FAILED: \(error)")
+                exit(1)
+            }
+        }
+        app.run()
+        exit(1)
+    }
+
     /// RGB of one pixel (x, y from the top-left).
     static func pixel(_ image: CGImage, x: Int, y: Int) -> (r: Int, g: Int, b: Int) {
         var data = [UInt8](repeating: 0, count: 4)
