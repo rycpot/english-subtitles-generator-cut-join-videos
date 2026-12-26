@@ -3,8 +3,9 @@
 ## FFmpeg (ffmpeg and ffprobe)
 
 The app bundle includes unmodified static builds of **ffmpeg** and **ffprobe**
-(`Contents/Resources/ffmpeg`, `Contents/Resources/ffprobe`), downloaded at build
-time from [evermeet.cx](https://evermeet.cx/ffmpeg/). They run as separate
+(`Contents/Resources/ffmpeg`, `Contents/Resources/ffprobe`), originally
+downloaded from [evermeet.cx](https://evermeet.cx/ffmpeg/) and carried over from
+release v1.7.6 since that site stopped offering them. They run as separate
 programs; the app starts them to read, cut, join and convert media.
 
 These builds are licensed under the **GNU General Public License version 3**

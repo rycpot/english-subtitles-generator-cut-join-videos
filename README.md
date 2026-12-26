@@ -176,7 +176,7 @@ FFMPEG_BIN=/path/to/ffmpeg scripts/build-app.sh   # → dist/EnglishSubtitlesGen
 
 GitHub Actions (`.github/workflows/build.yml`) does this on every push:
 1. Runs the unit tests.
-2. Downloads a static Intel ffmpeg from [evermeet.cx](https://evermeet.cx/ffmpeg/).
+2. Takes the static Intel ffmpeg from this repository's v1.7.6 release (originally from evermeet.cx, which no longer offers it). **Keep that release**: builds need it.
 3. Builds the app and checks that both binaries run on macOS 12.
 4. Self-tests the packaged app on a synthetic two-track movie.
 5. Uploads the zip. Pushing a tag like `v1.0.0` also publishes a release.

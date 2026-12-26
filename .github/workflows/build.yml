@@ -31,15 +31,20 @@ jobs:
       - name: Rosetta (to run the Intel build on this Apple Silicon runner)
         run: softwareupdate --install-rosetta --agree-to-license || true
 
-      - name: Download static ffmpeg for Intel Macs (evermeet.cx)
+      # evermeet.cx, where these static Intel builds came from, no longer serves
+      # them (HTTP 410), so the ones bundled in release v1.7.6 are reused.
+      - name: Get static ffmpeg for Intel Macs (from release v1.7.6)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FFMPEG_SOURCE_SHA256: cf263b5be878c8c6248a3b37648bf00299677d046727f3a17f9e60847209198c
         run: |
-          curl -fsSL --retry 3 -o ffmpeg.zip "${FFMPEG_URL:-https://evermeet.cx/ffmpeg/getrelease/zip}"
-          unzip -o ffmpeg.zip -d ffmpeg-bin
+          gh release download v1.7.6 --pattern EnglishSubtitlesGenerator-CutJoinVideos-macOS.zip --output ffmpeg-source.zip
+          echo "$FFMPEG_SOURCE_SHA256  ffmpeg-source.zip" | shasum -a 256 -c -
+          mkdir -p ffmpeg-bin
+          unzip -o -j ffmpeg-source.zip "*/Contents/Resources/ffmpeg" "*/Contents/Resources/ffprobe" -d ffmpeg-bin
           file ffmpeg-bin/ffmpeg
           arch -x86_64 ffmpeg-bin/ffmpeg -hide_banner -version | head -1
           arch -x86_64 ffmpeg-bin/ffmpeg -hide_banner -encoders | grep -E "libmp3lame|flac|libx264|libx265"
-          curl -fsSL --retry 3 -o ffprobe.zip "https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip"
-          unzip -o ffprobe.zip -d ffmpeg-bin
           arch -x86_64 ffmpeg-bin/ffprobe -hide_banner -version | head -1
 
       - name: Build app
