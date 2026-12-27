@@ -165,7 +165,9 @@ final class Pipeline {
             log(.info, "Gemini heard \(cues.count) lines\(LanguageTag.name(code).map { ", mostly \($0)" } ?? ""). Translating them to English…")
             let progress = self.progress
             let translator = SubtitleTranslator(log: log, progress: { progress(0.75 + 0.23 * $0, $1) })
-            cues = try await translator.translate(Gemini.sentences(cues), languageCode: code, engine: settings.translator, groqKey: groqKey)
+            let groups = Gemini.sentences(cues)
+            let english = try await translator.translate(groups.map(Gemini.joined), languageCode: code, engine: settings.translator, groqKey: groqKey)
+            cues = zip(groups, english).flatMap { Gemini.spread($1.text, over: $0) }
         }
         return SubtitleBuilder.polished(cues)
     }

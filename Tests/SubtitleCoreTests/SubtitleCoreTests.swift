@@ -822,7 +822,7 @@ final class SubtitleTranslationTests: XCTestCase {
 
     func testBatchesRespectLimits() {
         let short = (0..<120).map { TranslationLine(id: $0, text: "abc") }
-        XCTAssertEqual(SubtitleTranslation.batches(short).map(\.count), [50, 50, 20])
+        XCTAssertEqual(SubtitleTranslation.batches(short).map(\.count), [40, 40, 40])
         let long = (0..<4).map { TranslationLine(id: $0, text: String(repeating: "あ", count: 1000)) }
         XCTAssertEqual(SubtitleTranslation.batches(long).map(\.count), [1, 1, 1, 1])
     }
@@ -852,11 +852,11 @@ final class SubtitleTranslationTests: XCTestCase {
         let result = try await SubtitleTranslation.translate(lines, language: "German", fromSpeech: true, progress: { _ in }, send: { body in
             let batch = try self.asked(body)
             requests.append(batch.map(\.id))
-            var answer = batch.map { ["id": $0.id, "start": String($0.text.prefix(5)), "text": "EN \($0.id)"] as [String: Any] }
+            var answer = batch.map { ["id": $0.id, "original": $0.text, "text": "EN \($0.id)"] as [String: Any] }
             if requests.count == 1 {
                 // Line 1 holds lines 1 and 2, so 2 to 4 hold the text of 3 to 5.
                 for i in 2...4 {
-                    answer[i]["start"] = String(batch[i + 1].text.prefix(5))
+                    answer[i]["original"] = batch[i + 1].text
                     answer[i]["text"] = "EN \(i + 1)"
                 }
                 answer.removeLast()
@@ -879,7 +879,7 @@ final class SubtitleTranslationTests: XCTestCase {
             let content: [String: Any] = [
                 "glossary": [["original": "삼선도", "english": sent.count == 1 ? "Samseondo" : "Three-Path Sect"],
                              ["original": "없는 이름", "english": "Nobody"]],
-                "lines": try self.asked(body).map { ["id": $0.id, "start": $0.text, "text": "EN"] as [String: Any] },
+                "lines": try self.asked(body).map { ["id": $0.id, "original": $0.text, "text": "EN \($0.id)"] as [String: Any] },
             ]
             let text = String(decoding: try JSONSerialization.data(withJSONObject: content), as: UTF8.self)
             return try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": text]]]])
@@ -889,8 +889,32 @@ final class SubtitleTranslationTests: XCTestCase {
 
     func testSentencesAreJoinedForTranslation() {
         let cues = [Cue(start: 0, end: 4, text: "사토 준이치라는 일본인이"), Cue(start: 4.1, end: 6, text: "만들었습니다."),
-                    Cue(start: 6.1, end: 7, text: "계속하세요"), Cue(start: 9, end: 10, text: "네.")]
-        XCTAssertEqual(Gemini.sentences(cues), [Cue(start: 0, end: 6, text: "사토 준이치라는 일본인이 만들었습니다."), cues[2], cues[3]])
+                    Cue(start: 6.1, end: 7, text: "계속하세요"), Cue(start: 9.5, end: 10, text: "네.")]
+        XCTAssertEqual(Gemini.sentences(cues), [[cues[0], cues[1]], [cues[2]], [cues[3]]])
+        XCTAssertEqual(Gemini.joined([cues[0], cues[1]]), Cue(start: 0, end: 6, text: "사토 준이치라는 일본인이 만들었습니다."))
+        // Without a pause the English stays together; around one it is shared out.
+        XCTAssertEqual(Gemini.spread("A Japanese man called Sato made it.", over: [cues[0], cues[1]]),
+                       [Cue(start: 0, end: 6, text: "A Japanese man called Sato made it.")])
+        let paused = [Cue(start: 10, end: 14, text: "지위를 지키기 위해"), Cue(start: 15.3, end: 17, text: "나미를 몰아갔죠.")]
+        XCTAssertEqual(Gemini.sentences(paused).count, 1)
+        let shared = Gemini.spread("To protect his position he drove Nami into a hunt.", over: paused)
+        XCTAssertEqual(shared.map(\.start), [10, 15.3])
+        XCTAssertEqual(shared.map(\.text).joined(separator: " "), "To protect his position he drove Nami into a hunt.")
+        XCTAssertEqual(Gemini.spread("Hunted.", over: paused), [Cue(start: 10, end: 17, text: "Hunted.")])
+    }
+
+    /// Copied originals can be right while the English is a line ahead; the model
+    /// then catches up by repeating itself.
+    func testRepeatedEnglishIsAskedAgainOnce() async throws {
+        let lines = ["eins", "zwei", "drei", "vier"].enumerated().map { TranslationLine(id: $0, text: "\($1) ist hier") }
+        var requests: [[Int]] = []
+        let result = try await SubtitleTranslation.translate(lines, language: "German", progress: { _ in }, send: { body in
+            let batch = try self.asked(body)
+            requests.append(batch.map(\.id))
+            return try self.reply(batch.map { TranslationLine(id: $0.id, text: $0.id == 0 ? "One is here" : "The same line") })
+        })
+        XCTAssertEqual(requests, [[0, 1, 2, 3], [0, 1, 2, 3]])
+        XCTAssertEqual(result.count, 4)
     }
 
     func testRejectedBatchIsHalvedAndFinishedLinesAreSkipped() async throws {

@@ -162,20 +162,59 @@ public enum Gemini {
         return cues
     }
 
-    /// Joins the parts of a sentence that was too long for one subtitle, so that
-    /// it is translated as a whole; `SubtitleBuilder.polished` splits the English.
-    public static func sentences(_ cues: [Cue]) -> [Cue] {
-        var out: [Cue] = []
+    /// Groups the subtitles that share a sentence, so that it is translated as a
+    /// whole: given only a part, the model completes it and the next lines slip.
+    /// Joins across short pauses too; `spread` puts them back.
+    public static func sentences(_ cues: [Cue]) -> [[Cue]] {
+        var out: [[Cue]] = []
         for cue in cues {
-            if let last = out.last, let word = last.text.split(separator: " ").last, !endsSentence(String(word)),
-               cue.start - last.end <= 0.8, cue.end - last.start <= 15,
-               last.text.count + cue.text.count < 2 * maxLength(last.text) {
-                out[out.count - 1] = Cue(start: last.start, end: cue.end, text: last.text + " " + cue.text)
+            if let group = out.last, let first = group.first, let last = group.last,
+               let word = last.text.split(separator: " ").last, !endsSentence(String(word)),
+               cue.start - last.end <= 2, cue.end - first.start <= 20,
+               group.reduce(cue.text.count, { $0 + $1.text.count }) < 3 * maxLength(cue.text) {
+                out[out.count - 1].append(cue)
             } else {
-                out.append(cue)
+                out.append([cue])
             }
         }
         return out
+    }
+
+    /// A group as one line to translate.
+    public static func joined(_ group: [Cue]) -> Cue {
+        Cue(start: group.first?.start ?? 0, end: group.last?.end ?? 0, text: group.map(\.text).joined(separator: " "))
+    }
+
+    /// Shares the English of a group between the stretches of speech in it, so
+    /// that a pause stays a pause. `SubtitleBuilder.polished` splits long ones.
+    public static func spread(_ english: String, over group: [Cue]) -> [Cue] {
+        var spans: [Cue] = []
+        for cue in group {
+            if let last = spans.last, cue.start - last.end <= 0.8 {
+                spans[spans.count - 1] = joined([last, cue])
+            } else {
+                spans.append(cue)
+            }
+        }
+        let words = english.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard spans.count > 1, words.count >= 3 * spans.count else {
+            return [Cue(start: group.first?.start ?? 0, end: group.last?.end ?? 0, text: english)]
+        }
+        let spoken = Double(spans.reduce(0) { $0 + $1.text.count })
+        let length = Double(words.reduce(0) { $0 + $1.count })
+        var pieces = [[String]](repeating: [], count: spans.count)
+        var span = 0
+        var limit = Double(spans[0].text.count) / spoken
+        var position = 0.0
+        for word in words {
+            while span + 1 < spans.count, (position + Double(word.count) / 2) / length > limit {
+                span += 1
+                limit += Double(spans[span].text.count) / spoken
+            }
+            pieces[span].append(word)
+            position += Double(word.count)
+        }
+        return zip(spans, pieces).filter { !$1.isEmpty }.map { Cue(start: $0.start, end: $0.end, text: $1.joined(separator: " ")) }
     }
 
     private static let abbreviations: Set<String> = ["mr.", "mrs.", "ms.", "dr.", "st.", "m.", "mme.", "sr.", "sra.", "prof."]
