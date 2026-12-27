@@ -162,6 +162,22 @@ public enum Gemini {
         return cues
     }
 
+    /// Joins the parts of a sentence that was too long for one subtitle, so that
+    /// it is translated as a whole; `SubtitleBuilder.polished` splits the English.
+    public static func sentences(_ cues: [Cue]) -> [Cue] {
+        var out: [Cue] = []
+        for cue in cues {
+            if let last = out.last, let word = last.text.split(separator: " ").last, !endsSentence(String(word)),
+               cue.start - last.end <= 0.8, cue.end - last.start <= 12,
+               last.text.count + cue.text.count < 2 * maxLength(last.text) {
+                out[out.count - 1] = Cue(start: last.start, end: cue.end, text: last.text + " " + cue.text)
+            } else {
+                out.append(cue)
+            }
+        }
+        return out
+    }
+
     private static let abbreviations: Set<String> = ["mr.", "mrs.", "ms.", "dr.", "st.", "m.", "mme.", "sr.", "sra.", "prof."]
 
     private static func endsSentence(_ word: String) -> Bool {

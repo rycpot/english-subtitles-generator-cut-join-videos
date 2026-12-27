@@ -844,6 +844,36 @@ final class SubtitleTranslationTests: XCTestCase {
         XCTAssertEqual(result.count, 4)
     }
 
+    /// A model that merged two lines used to shift everything after them.
+    func testMovedLinesAreAskedAgain() async throws {
+        let words = ["eins", "zwei", "drei", "vier", "fünf", "sechs"]
+        let lines = words.enumerated().map { TranslationLine(id: $0, text: "\($1) ist hier") }
+        var requests: [[Int]] = []
+        let result = try await SubtitleTranslation.translate(lines, language: "German", fromSpeech: true, progress: { _ in }, send: { body in
+            let batch = try self.asked(body)
+            requests.append(batch.map(\.id))
+            var answer = batch.map { ["id": $0.id, "start": String($0.text.prefix(5)), "text": "EN \($0.id)"] as [String: Any] }
+            if requests.count == 1 {
+                // Line 1 holds lines 1 and 2, so 2 to 4 hold the text of 3 to 5.
+                for i in 2...4 {
+                    answer[i]["start"] = String(batch[i + 1].text.prefix(5))
+                    answer[i]["text"] = "EN \(i + 1)"
+                }
+                answer.removeLast()
+            }
+            let content = String(decoding: try JSONSerialization.data(withJSONObject: ["lines": answer]), as: UTF8.self)
+            return try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": content]]]])
+        })
+        XCTAssertEqual(requests, [[0, 1, 2, 3, 4, 5], [1, 2, 3, 4, 5]])
+        XCTAssertEqual(result, Dictionary(uniqueKeysWithValues: (0..<6).map { ($0, "EN \($0)") }))
+    }
+
+    func testSentencesAreJoinedForTranslation() {
+        let cues = [Cue(start: 0, end: 4, text: "사토 준이치라는 일본인이"), Cue(start: 4.1, end: 6, text: "만들었습니다."),
+                    Cue(start: 6.1, end: 7, text: "계속하세요"), Cue(start: 9, end: 10, text: "네.")]
+        XCTAssertEqual(Gemini.sentences(cues), [Cue(start: 0, end: 6, text: "사토 준이치라는 일본인이 만들었습니다."), cues[2], cues[3]])
+    }
+
     func testRejectedBatchIsHalvedAndFinishedLinesAreSkipped() async throws {
         let lines = (0..<5).map { TranslationLine(id: $0, text: "zeile \($0)") }
         var sizes: [Int] = []
