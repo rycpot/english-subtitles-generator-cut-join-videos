@@ -73,7 +73,7 @@ struct GeminiClient {
             }
             retries += 1
             if retries > Self.maxRetries { throw problem }
-            log(.detail, "\(problem.description.prefix(160)). Trying again in \(GroqClient.describe(wait)) (\(retries)/\(Self.maxRetries))…")
+            log(.detail, "\(problem.description.prefix(160).trimmingCharacters(in: CharacterSet(charactersIn: ". "))). Trying again in \(GroqClient.describe(wait)) (\(retries)/\(Self.maxRetries))…")
             try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
         }
     }

@@ -243,7 +243,7 @@ struct SubtitleTranslator {
     }
 
     private static func savedFile(_ lines: [TranslationLine]) -> URL {
-        let identity = SubtitleTranslation.model + lines.map { "\n\($0.id) \($0.text)" }.joined()
+        let identity = "v3 " + SubtitleTranslation.model + lines.map { "\n\($0.id) \($0.text)" }.joined()
         let hash = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined().prefix(16)
         return AppPaths.cache.appendingPathComponent("translation-\(hash).json")
     }
