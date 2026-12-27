@@ -145,6 +145,7 @@ public enum SubtitleTranslation {
     static let instructions = """
         You translate film and TV subtitles into natural, idiomatic English.
         The user message is JSON. "lines" holds consecutive subtitles; "context", if present, holds the ones just before them with their English, for reference only.
+        Begin with "glossary": the names of people, places, groups and special titles that occur in "lines", each as written there and with one English form. Spell names by their sound instead of translating their meaning. If the user message has a "glossary", keep its English forms. Use the same form in every line.
         For each entry, first copy the first two or three words of its original into "start", unchanged, then put its English into "text". The English must belong to the words in "start", never to the entry before or after it.
         Return exactly one entry for every entry in "lines", with the same id and its English text. Never merge, split, skip, reorder or number lines: a sentence that runs over several entries stays spread over the same entries.
         Keep names, tone, slang and swearing. Keep each line short enough to read as a subtitle. Keep a line break only where the original has one. Lines already in English are returned unchanged.
@@ -153,7 +154,7 @@ public enum SubtitleTranslation {
 
     /// Added when the lines come from speech recognition instead of a subtitle file.
     static let speechInstructions = """
-        These lines were written down by speech recognition, so some words are misheard. Where a line makes no sense in its scene, translate what was most likely said instead of the literal words. Spell names, titles and special terms the same way throughout.
+        These lines were written down by speech recognition, so some words are misheard. Where a line makes no sense in its scene, translate what was most likely said instead of the literal words. The same name may be written in slightly different ways; use one English form for it.
         Leave out filler sounds such as "uh", "ah" and "um" unless they are the whole line.
         """
 
@@ -161,12 +162,17 @@ public enum SubtitleTranslation {
         struct Context: Encodable { let original: String; let english: String }
         let sourceLanguage: String?
         let context: [Context]?
+        let glossary: [Term]?
         let lines: [TranslationLine]
     }
+
+    /// A name and its English form, passed on so that it stays the same all film long.
+    struct Term: Codable, Equatable { let original: String; let english: String }
 
     private struct Output: Decodable {
         struct Line: Decodable { let id: Int; let start: String?; let text: String }
         let lines: [Line]
+        let glossary: [Term]?
     }
 
     private struct ChatReply: Decodable {
@@ -178,20 +184,25 @@ public enum SubtitleTranslation {
     }
 
     static func requestBody(_ lines: [TranslationLine], context: [(original: String, english: String)],
-                            language: String?, fromSpeech: Bool = false) throws -> Data {
+                            glossary: [Term] = [], language: String?, fromSpeech: Bool = false) throws -> Data {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let input = try encoder.encode(Input(sourceLanguage: language,
                                              context: context.isEmpty ? nil : context.map { .init(original: $0.original, english: $0.english) },
+                                             glossary: glossary.isEmpty ? nil : glossary,
                                              lines: lines))
         let line: [String: Any] = [
             "type": "object", "additionalProperties": false, "required": ["id", "start", "text"],
             "properties": ["id": ["type": "integer"], "start": ["type": "string"], "text": ["type": "string"]],
         ]
+        let term: [String: Any] = [
+            "type": "object", "additionalProperties": false, "required": ["original", "english"],
+            "properties": ["original": ["type": "string"], "english": ["type": "string"]],
+        ]
         let schema: [String: Any] = [
-            "type": "object", "additionalProperties": false, "required": ["lines"],
-            "properties": ["lines": ["type": "array", "items": line]],
+            "type": "object", "additionalProperties": false, "required": ["glossary", "lines"],
+            "properties": ["glossary": ["type": "array", "items": term], "lines": ["type": "array", "items": line]],
         ]
         let body: [String: Any] = [
             "model": model,
@@ -204,7 +215,7 @@ public enum SubtitleTranslation {
             "response_format": ["type": "json_schema",
                                 "json_schema": ["name": "subtitles", "strict": true, "schema": schema]],
         ]
-        // Sorted, so that the model writes "start" before "text".
+        // Sorted, so that the model writes "glossary" before "lines" and "start" before "text".
         return try JSONSerialization.data(withJSONObject: body, options: .sortedKeys)
     }
 
@@ -225,8 +236,8 @@ public enum SubtitleTranslation {
         return result
     }
 
-    /// The usable lines of a reply, or nil if it can't be read (e.g. cut off).
-    static func parseReply(_ data: Data, for lines: [TranslationLine]) -> [Int: String]? {
+    /// The usable lines and names of a reply, or nil if it can't be read (e.g. cut off).
+    static func parseReply(_ data: Data, for lines: [TranslationLine]) -> (english: [Int: String], glossary: [Term])? {
         guard let reply = try? JSONDecoder().decode(ChatReply.self, from: data),
               let content = reply.choices.first?.message.content,
               let output = try? JSONDecoder().decode(Output.self, from: Data(content.utf8)) else { return nil }
@@ -238,7 +249,11 @@ public enum SubtitleTranslation {
             if text.isEmpty || SubtitleBuilder.foreignRatio(text) > 0.3 { continue }
             result[line.id] = text
         }
-        return result
+        let glossary = (output.glossary ?? []).filter { term in
+            (2...40).contains(term.original.count) && (1...60).contains(term.english.count)
+                && SubtitleBuilder.foreignRatio(term.english) <= 0.3 && lines.contains { $0.text.contains(term.original) }
+        }
+        return (result, glossary)
     }
 
     // MARK: Running
@@ -251,19 +266,23 @@ public enum SubtitleTranslation {
                                  progress: ([Int: String]) -> Void,
                                  send: (Data) async throws -> Data) async throws -> [Int: String] {
         var english = done
+        var names: [String: String] = [:]   // The first English form of a name is kept.
 
         func ask(_ batch: [TranslationLine]) async throws {
             guard let first = batch.first else { return }
             let before = lines.prefix { $0.id < first.id }.suffix(contextLines)
             let context = before.compactMap { line in english[line.id].map { (original: line.text, english: $0) } }
-            var reply: [Int: String]?
+            let known = names.filter { name in batch.contains { $0.text.contains(name.key) } }
+                .sorted { $0.key < $1.key }.prefix(40).map { Term(original: $0.key, english: $0.value) }
+            var reply: (english: [Int: String], glossary: [Term])?
             do {
-                reply = parseReply(try await send(requestBody(batch, context: context, language: language, fromSpeech: fromSpeech)), for: batch)
+                reply = parseReply(try await send(requestBody(batch, context: context, glossary: known, language: language, fromSpeech: fromSpeech)), for: batch)
             } catch is BatchRejected {
                 reply = nil   // Halved below; a single refused line is left untranslated.
             }
             if let reply {
-                english.merge(reply) { $1 }
+                english.merge(reply.english) { $1 }
+                for term in reply.glossary where names[term.original] == nil { names[term.original] = term.english }
             } else if batch.count > 1 {
                 let half = batch.count / 2
                 try await ask(Array(batch[..<half]))

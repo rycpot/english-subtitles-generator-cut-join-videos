@@ -868,6 +868,25 @@ final class SubtitleTranslationTests: XCTestCase {
         XCTAssertEqual(result, Dictionary(uniqueKeysWithValues: (0..<6).map { ($0, "EN \($0)") }))
     }
 
+    func testNamesKeepTheirFirstEnglishForm() async throws {
+        let lines = (0..<70).map { TranslationLine(id: $0, text: $0 % 60 == 5 ? "삼선도 \($0)" : "네 \($0)") }
+        var sent: [String?] = []
+        _ = try await SubtitleTranslation.translate(lines, language: "Korean", fromSpeech: true, progress: { _ in }, send: { body in
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            let messages = try XCTUnwrap(json["messages"] as? [[String: String]])
+            let input = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(XCTUnwrap(messages[1]["content"]).utf8)) as? [String: Any])
+            sent.append((input["glossary"] as? [[String: String]])?.first?["english"])
+            let content: [String: Any] = [
+                "glossary": [["original": "삼선도", "english": sent.count == 1 ? "Samseondo" : "Three-Path Sect"],
+                             ["original": "없는 이름", "english": "Nobody"]],
+                "lines": try self.asked(body).map { ["id": $0.id, "start": $0.text, "text": "EN"] as [String: Any] },
+            ]
+            let text = String(decoding: try JSONSerialization.data(withJSONObject: content), as: UTF8.self)
+            return try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": text]]]])
+        })
+        XCTAssertEqual(sent, [nil, "Samseondo"])
+    }
+
     func testSentencesAreJoinedForTranslation() {
         let cues = [Cue(start: 0, end: 4, text: "사토 준이치라는 일본인이"), Cue(start: 4.1, end: 6, text: "만들었습니다."),
                     Cue(start: 6.1, end: 7, text: "계속하세요"), Cue(start: 9, end: 10, text: "네.")]

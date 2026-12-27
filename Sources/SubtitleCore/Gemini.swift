@@ -168,7 +168,7 @@ public enum Gemini {
         var out: [Cue] = []
         for cue in cues {
             if let last = out.last, let word = last.text.split(separator: " ").last, !endsSentence(String(word)),
-               cue.start - last.end <= 0.8, cue.end - last.start <= 12,
+               cue.start - last.end <= 0.8, cue.end - last.start <= 15,
                last.text.count + cue.text.count < 2 * maxLength(last.text) {
                 out[out.count - 1] = Cue(start: last.start, end: cue.end, text: last.text + " " + cue.text)
             } else {
