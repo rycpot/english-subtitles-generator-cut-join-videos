@@ -889,7 +889,7 @@ final class SubtitleTranslationTests: XCTestCase {
 
     func testSentencesAreJoinedForTranslation() {
         let cues = [Cue(start: 0, end: 4, text: "사토 준이치라는 일본인이"), Cue(start: 4.1, end: 6, text: "만들었습니다."),
-                    Cue(start: 6.1, end: 7, text: "계속하세요"), Cue(start: 9, end: 10, text: "네.")]
+                    Cue(start: 6.1, end: 7, text: "계속하세요"), Cue(start: 9.5, end: 10, text: "네.")]
         XCTAssertEqual(Gemini.sentences(cues), [[cues[0], cues[1]], [cues[2]], [cues[3]]])
         XCTAssertEqual(Gemini.joined([cues[0], cues[1]]), Cue(start: 0, end: 6, text: "사토 준이치라는 일본인이 만들었습니다."))
         // Without a pause the English stays together; around one it is shared out.
